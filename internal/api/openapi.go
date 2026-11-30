@@ -685,9 +685,20 @@ func (h *Handler) endpoints() []endpoint {
 		{
 			Method: "GET", Path: "/api/v1/blacklist",
 			Summary: "Read blacklist options for one tag", OperationID: "blacklistOptions",
-			Params:    []param{{Name: "tag", In: "query", Required: true, Description: "One literal tag"}},
-			Responses: []response{{Status: "200", Description: "Global membership and configured download sites"}},
-			Handler:   h.blacklistOptions,
+			Params: []param{{Name: "tag", In: "query", Required: true, Description: "One literal tag"}},
+			Responses: []response{
+				{Status: "200", Description: "Global membership and configured download sites", Props: []prop{
+					{Name: "global_present", Type: "boolean"},
+					{Name: "sites", Type: "array", Items: &prop{Type: "object", Props: []prop{
+						{Name: "id", Type: "string"}, {Name: "name", Type: "string"},
+						{Name: "last_reached", Type: "string", Format: "date-time", Description: "Omitted if never reached in this process"},
+						{Name: "active_watches", Type: "integer"}, {Name: "rule_count", Type: "integer"},
+						{Name: "present", Type: "boolean"},
+					}}},
+				}},
+				{Status: "400", Description: "Invalid tag", Ref: "Error"},
+			},
+			Handler: h.blacklistOptions,
 		},
 		{
 			Method: "POST", Path: "/api/v1/blacklist",
