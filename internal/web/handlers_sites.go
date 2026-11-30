@@ -728,17 +728,7 @@ func authSet(site *config.Site) string {
 }
 
 func (s *Server) visibleSites() (boorus, manga, other []string) {
-	names := map[string]bool{}
-	for _, site := range s.cfg.Current().Sites {
-		if site.HasUserData() {
-			names[site.Name] = true
-		}
-	}
-	for _, cat := range s.mapper.CustomCategories() {
-		names[cat] = true
-	}
-	delete(names, config.SitePTR)
-	cats := slices.Sorted(maps.Keys(names))
+	cats := s.mapper.ConfiguredDownloadSites(s.cfg.Current())
 	for _, cat := range cats {
 		switch s.siteView(cat).Kind {
 		case mapping.KindManga:

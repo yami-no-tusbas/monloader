@@ -683,6 +683,31 @@ func (h *Handler) endpoints() []endpoint {
 			Handler: h.listSites,
 		},
 		{
+			Method: "GET", Path: "/api/v1/blacklist",
+			Summary: "Read blacklist options for one tag", OperationID: "blacklistOptions",
+			Params:    []param{{Name: "tag", In: "query", Required: true, Description: "One literal tag"}},
+			Responses: []response{{Status: "200", Description: "Global membership and configured download sites"}},
+			Handler:   h.blacklistOptions,
+		},
+		{
+			Method: "POST", Path: "/api/v1/blacklist",
+			Summary: "Add one tag to selected blacklists", OperationID: "addBlacklistTag",
+			Request: &reqBody{Required: []string{"tag"}, Props: []prop{
+				{Name: "tag", Type: "string"},
+				{Name: "global", Type: "boolean"},
+				{Name: "sites", Type: "array", Items: &prop{Type: "string"}},
+			}},
+			Responses: []response{
+				{Status: "200", Description: "Lists the request changed and lists where the rule was already present", Props: []prop{
+					{Name: "added", Type: "array", Items: &prop{Type: "string"}},
+					{Name: "present", Type: "array", Items: &prop{Type: "string"}},
+				}},
+				{Status: "400", Description: "Invalid tag or selection", Ref: "Error"},
+				{Status: "500", Description: "Configuration could not be saved", Ref: "Error"},
+			},
+			Handler: h.addBlacklistTag,
+		},
+		{
 			Method: "GET", Path: "/api/v1/rules",
 			Summary: "What each site does with a tag", OperationID: "tagRules",
 			Description: "For a monbooru tag, the tag rule, blacklist hit and category map of every configured or used site and the PTR, " +

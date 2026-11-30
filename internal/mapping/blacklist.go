@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/monbooru/monloader/internal/kwdict"
 	"github.com/monbooru/monloader/internal/shared/contract"
@@ -88,6 +90,40 @@ func CleanBlacklist(text string) ([]string, error) {
 		lines = append(lines, line)
 	}
 	return lines, nil
+}
+
+// LiteralBlacklistTag validates one positive tag in the native rule grammar.
+func LiteralBlacklistTag(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	token, ok := parseBlacklistToken(name)
+	if !ok || !utf8.ValidString(name) || len(name) > 512 ||
+		strings.HasPrefix(name, "#") || token.negate || token.rating != "" ||
+		strings.ContainsAny(name, "*") ||
+		strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return "", fmt.Errorf("enter one tag without spaces, wildcards, negation or a rating")
+	}
+	return name, nil
+}
+
+// HasBlacklistTag counts equivalent single-tag rules. A conditional rule or
+// wildcard does not stand in for the exact rule the caller requested.
+func HasBlacklistTag(lines []string, name string) bool {
+	want, ok := parseBlacklistToken(name)
+	if !ok {
+		return false
+	}
+	want.raw = ""
+	for _, line := range lines {
+		rule, bad := parseBlacklistRule(line)
+		if bad == "" && len(rule.tokens) == 1 {
+			have := rule.tokens[0]
+			have.raw = ""
+			if have == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // globMatch has no ? or [ ]: both are ordinary characters in a tag name.
