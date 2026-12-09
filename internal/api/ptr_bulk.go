@@ -184,3 +184,22 @@ func (h *Handler) ptrBulkPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	contract.WriteJSON(w, 200, out)
 }
+
+func (h *Handler) ptrBatchTarget(w http.ResponseWriter, r *http.Request) {
+	if !h.ptrReady(w) {
+		return
+	}
+	resolver, ok := h.ptr.(interface {
+		PTRBatchTarget(context.Context) (contract.PTRBatchTarget, error)
+	})
+	if !ok {
+		contract.WriteError(w, 409, errPTRUnavailable, "PTR contribution account unavailable")
+		return
+	}
+	target, err := resolver.PTRBatchTarget(r.Context())
+	if err != nil {
+		contract.WriteError(w, 409, errPTRUnavailable, "PTR contribution account unavailable")
+		return
+	}
+	contract.WriteJSON(w, 200, target)
+}

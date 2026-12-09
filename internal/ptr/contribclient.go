@@ -57,13 +57,25 @@ func (c *client) doContrib(ctx context.Context, method, path string, q url.Value
 var ErrContribDestinationChanged = errors.New("PTR destination changed before sending")
 
 func (c *client) doContribTo(ctx context.Context, destination, method, path string, q url.Values, body io.Reader) ([]byte, error) {
-	c.keyMu.RLock()
-	addr, key := c.addr, c.accessKey
-	c.keyMu.RUnlock()
-	if destination != "" && addr != destination {
+	identity := c.contribIdentity()
+	if destination != "" && identity.address != destination {
 		return nil, ErrContribDestinationChanged
 	}
-	u := addr + path
+	return c.doContribAs(ctx, identity, method, path, q, body)
+}
+
+type contribIdentity struct {
+	address, accessKey string
+}
+
+func (c *client) contribIdentity() contribIdentity {
+	c.keyMu.RLock()
+	defer c.keyMu.RUnlock()
+	return contribIdentity{address: c.addr, accessKey: c.accessKey}
+}
+
+func (c *client) doContribAs(ctx context.Context, identity contribIdentity, method, path string, q url.Values, body io.Reader) ([]byte, error) {
+	u := identity.address + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
@@ -71,7 +83,7 @@ func (c *client) doContribTo(ctx context.Context, destination, method, path stri
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Hydrus-Key", key)
+	req.Header.Set("Hydrus-Key", identity.accessKey)
 	if method == http.MethodPost {
 		// hydrus documents this type for its zlib-compressed JSON bodies.
 		req.Header.Set("Content-Type", "application/json")

@@ -13,6 +13,33 @@ import (
 	"github.com/monbooru/monloader/internal/config"
 )
 
+func TestPTRBatchTargetUsesStableAccountWithoutCredentials(t *testing.T) {
+	f := newFakeRepo(t)
+	key := strings.Repeat("ab", 32)
+	f.grantKey(key)
+	e := NewEngine(config.PTRConfig{Address: f.URL(), AccessKey: key})
+	ctx := context.Background()
+	first, err := e.PTRBatchTarget(ctx)
+	if err != nil || first.Repository != f.URL() || len(first.Account) != 64 || first.Account == key {
+		t.Fatalf("unexpected target: %+v, %v", first, err)
+	}
+	again, err := e.PTRBatchTarget(ctx)
+	if err != nil || again != first {
+		t.Fatalf("target changed: %+v, %v", again, err)
+	}
+	other := strings.Repeat("cd", 32)
+	f.grantKey(other)
+	e.SetAccessKey(other)
+	changed, err := e.PTRBatchTarget(ctx)
+	if err != nil || changed.Account == first.Account || changed.Repository != first.Repository {
+		t.Fatalf("account switch: %+v, %v", changed, err)
+	}
+	f.locked(func() { f.banned = true })
+	if _, err := e.PTRBatchTarget(ctx); err == nil {
+		t.Fatal("accepted a banned account")
+	}
+}
+
 func TestContribTransportRejectsChangedDestinationAndUnexpectedReceipt(t *testing.T) {
 	var posts atomic.Int32
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

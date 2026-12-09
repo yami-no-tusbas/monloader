@@ -33,3 +33,8 @@ type BulkContribVerdict struct {
 type BulkContribPreviewResponse struct {
 	Mappings []BulkContribVerdict `json:"mappings"`
 }
+
+type PTRBatchTarget struct {
+	Repository string `json:"repository"`
+	Account    string `json:"account"`
+}

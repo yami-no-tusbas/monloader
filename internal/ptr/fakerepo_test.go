@@ -2,6 +2,7 @@ package ptr
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -175,8 +176,9 @@ func (f *fakeRepo) handleAccount(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	key := sha256.Sum256([]byte(r.Header.Get("Hydrus-Key")))
 	accountTuple := []any{
-		randomHex(),
+		hex.EncodeToString(key[:]),
 		ptrLikeAccountType(),
 		1720000000,
 		nil,

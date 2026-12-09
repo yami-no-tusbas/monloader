@@ -429,6 +429,17 @@ func (h *Handler) endpoints() []endpoint {
 			Handler: h.ptrContribPreview,
 		},
 		{
+			Method: "GET", Path: "/api/v1/ptr/contrib/batch-target",
+			Summary: "Identify the PTR repository and personal account", OperationID: "ptrBatchTarget",
+			Responses: []response{
+				{Status: "200", Description: "Repository and opaque account identifier", Props: []prop{
+					{Name: "repository", Type: "string"}, {Name: "account", Type: "string"},
+				}},
+				{Status: "409", Description: "PTR contribution account unavailable", Ref: "Error"},
+			},
+			Handler: h.ptrBatchTarget,
+		},
+		{
 			Method: "POST", Path: "/api/v1/ptr/contrib/bulk-preview", ReadScope: true,
 			Summary: "Simulate PTR mapping additions", OperationID: "ptrBulkPreview",
 			Request: &reqBody{Required: []string{"sha256", "tags"}, Props: []prop{
