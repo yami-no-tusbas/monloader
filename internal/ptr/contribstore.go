@@ -226,27 +226,24 @@ func (s *ContribStore) ClaimBacklog() ([]ContribItem, error) {
 
 // BeginEmission commits the intent for every row in the request before
 // sending any bytes. Uncertain rows survive a failed write or process exit.
-func (s *ContribStore) BeginEmission(ctx context.Context, items []ContribItem, destination string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, item := range items {
-		result, err := tx.ExecContext(ctx, `UPDATE contrib_items SET status='uncertain',
+func (s *ContribStore) BeginEmission(ctx context.Context, revision int64, items []ContribItem, destination string) error {
+	return s.withRevision(ctx, revision, func(tx *sql.Tx) error {
+		for _, item := range items {
+			result, err := tx.ExecContext(ctx, `UPDATE contrib_items SET status='uncertain',
 			error='Remote acceptance is unknown; reconcile before retrying' WHERE id=? AND status='sending'`, item.ID)
-		if err != nil {
-			return err
+			if err != nil {
+				return err
+			}
+			if n, err := result.RowsAffected(); err != nil || n != 1 {
+				return fmt.Errorf("contribution %d is no longer claimed", item.ID)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO contrib_emission(item_id,destination,started_at) VALUES(?,?,?)`,
+				item.ID, destination, time.Now().Unix()); err != nil {
+				return err
+			}
 		}
-		if n, err := result.RowsAffected(); err != nil || n != 1 {
-			return fmt.Errorf("contribution %d is no longer claimed", item.ID)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO contrib_emission(item_id,destination,started_at) VALUES(?,?,?)`,
-			item.ID, destination, time.Now().Unix()); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // RejectEmission makes an item eligible for explicit retry after a known
@@ -294,7 +291,7 @@ func (s *ContribStore) Complete(it ContribItem) (logID int64, err error) {
 			return 0, err
 		}
 	}
-	removed, err := tx.Exec(`DELETE FROM contrib_items WHERE id=? AND kind=? AND tag=? AND tag2=? AND hash IS ?
+	removed, err := tx.Exec(`DELETE FROM contrib_items WHERE id=? AND kind=? AND tag=? AND tag2=? AND coalesce(hash,X'')=coalesce(?,X'')
 		AND status IN ('sending','uncertain')`, it.ID, it.Kind, it.Tag, it.Tag2, it.Hash)
 	if err != nil {
 		return 0, err
@@ -511,7 +508,7 @@ func (s *ContribStore) CoveredAddRows(covered int64) ([]ContribLogRow, error) {
 
 // SetReason leaves a row mid-send alone: its reason already left with the post.
 func (s *ContribStore) SetReason(id int64, reason string) error {
-	_, err := s.db.Exec(`UPDATE contrib_items SET reason = ? WHERE id = ? AND status != 'sending'`, reason, id)
+	_, err := s.db.Exec(`UPDATE contrib_items SET reason = ? WHERE id = ? AND status IN ('staged','failed')`, reason, id)
 	return err
 }
 

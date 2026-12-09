@@ -19,7 +19,7 @@
   </div>
   {{end}}{{end}}
   {{if .Unsent}}
-  <p>{{len .Unsent}} open{{if .HasFailed}} (includes failed sends){{end}}
+  <p>{{.RetryableCount}} unsent{{if .HasFailed}} (last send failed){{end}}
     {{if and .HasRetryable (not .NotReady)}}<button hx-post="/ptr/contrib/retry" hx-target="#ptr-contrib" hx-swap="innerHTML">Retry</button>{{end}}</p>
   <table class="stats-table contrib-table stack-table">
     <tbody>

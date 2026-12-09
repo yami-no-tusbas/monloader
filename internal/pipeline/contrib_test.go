@@ -125,7 +125,8 @@ func (s *stubSender) Contrib() *ptr.ContribStore { return s.store }
 func (s *stubSender) HashHasIdeal(h, tag string) (bool, error) {
 	return s.ideals[h+"|"+tag], nil
 }
-func (s *stubSender) HashHasRaw(h, tag string) (bool, error) { return s.raws[h+"|"+tag], nil }
+func (s *stubSender) IdealTag(tag string) (string, bool, error) { return tag, true, nil }
+func (s *stubSender) HashHasRaw(h, tag string) (bool, error)    { return s.raws[h+"|"+tag], nil }
 func (s *stubSender) SiblingCurrent(bad, good string) (bool, error) {
 	return s.siblings[bad+"|"+good], nil
 }

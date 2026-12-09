@@ -1,0 +1,92 @@
+package ptr
+
+import (
+	"bytes"
+	"context"
+	"testing"
+)
+
+func TestContribEmissionRecoveryCheckpoints(t *testing.T) {
+	for _, point := range []string{"before intent", "in flight", "after acknowledgement", "known rejection"} {
+		t.Run(point, func(t *testing.T) {
+			ctx := context.Background()
+			path := t.TempDir()
+			open := func() *ContribStore {
+				s, err := OpenContribStore(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			s := open()
+			id, _, err := s.Stage(ContribItem{Kind: ContribMappingAdd, Tag: "test", Hash: bytes.Repeat([]byte{1}, 32)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			items, err := s.ClaimIDs([]int64{id})
+			if err != nil || len(items) != 1 {
+				t.Fatalf("claim: %v %v", items, err)
+			}
+			if point != "before intent" {
+				rev, err := s.Revision(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = s.BeginEmission(ctx, rev, items, "https://fixture.invalid"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch point {
+			case "after acknowledgement":
+				if _, err = s.Complete(items[0]); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = s.Complete(items[0]); err == nil {
+					t.Fatal("duplicate acknowledgement added another ledger row")
+				}
+			case "known rejection":
+				if err = s.RejectEmission(id, "refused"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = open()
+			defer s.Close()
+			rows, err := s.Unsent()
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch point {
+			case "in flight":
+				if len(rows) != 1 || rows[0].Status != "uncertain" {
+					t.Fatalf("retained: %+v", rows)
+				}
+				if n, err := s.RescindAll(); err != nil || n != 0 {
+					t.Fatalf("cancelled unknown outcome: %d %v", n, err)
+				}
+				if found, err := s.Rescind(id); err != nil || found {
+					t.Fatalf("deleted unknown outcome: %v %v", found, err)
+				}
+				if retried, err := s.ClaimBacklog(); err != nil || len(retried) != 0 {
+					t.Fatalf("unconfirmed send reclaimed: %v %v", retried, err)
+				}
+				var addr string
+				if err = s.db.QueryRow("SELECT destination FROM contrib_emission WHERE item_id=?", id).Scan(&addr); err != nil || addr != "https://fixture.invalid" {
+					t.Fatalf("destination %q: %v", addr, err)
+				}
+			case "after acknowledgement":
+				n, err := s.LogCount()
+				if err != nil || n != 1 || len(rows) != 0 {
+					t.Fatalf("settled: %d %+v %v", n, rows, err)
+				}
+			default:
+				retried, err := s.ClaimBacklog()
+				if err != nil || len(retried) != 1 {
+					t.Fatalf("recovery: %v %v", retried, err)
+				}
+			}
+		})
+	}
+}

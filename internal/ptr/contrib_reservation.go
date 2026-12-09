@@ -14,6 +14,12 @@ CREATE TABLE IF NOT EXISTS contrib_reservations (
  hash BLOB NOT NULL, ideal TEXT NOT NULL, spelling TEXT NOT NULL, owner TEXT NOT NULL, expires INTEGER NOT NULL,
  PRIMARY KEY(hash,ideal)
 );
+CREATE TABLE IF NOT EXISTS contrib_canonical (
+ hash BLOB NOT NULL, ideal TEXT NOT NULL, item_id INTEGER NOT NULL UNIQUE,
+ PRIMARY KEY(hash,ideal)
+);
+CREATE TRIGGER IF NOT EXISTS contrib_canonical_items_d AFTER DELETE ON contrib_items
+ BEGIN DELETE FROM contrib_canonical WHERE item_id=OLD.id; END;
 CREATE TRIGGER IF NOT EXISTS contrib_revision_items_i AFTER INSERT ON contrib_items BEGIN UPDATE contrib_revision SET revision=revision+1; END;
 CREATE TRIGGER IF NOT EXISTS contrib_revision_items_u AFTER UPDATE OF status ON contrib_items BEGIN UPDATE contrib_revision SET revision=revision+1; END;
 CREATE TRIGGER IF NOT EXISTS contrib_revision_items_d AFTER DELETE ON contrib_items BEGIN UPDATE contrib_revision SET revision=revision+1; END;
@@ -96,7 +102,7 @@ func (s *ContribStore) ReleaseMapping(ctx context.Context, hash []byte, ideal, o
 	return err
 }
 
-func (s *ContribStore) StageGuarded(ctx context.Context, it ContribItem, check func([]MappingReservation) error) (int64, bool, error) {
+func (s *ContribStore) StageGuarded(ctx context.Context, it ContribItem, ideal string, check func([]MappingReservation) error) (int64, bool, error) {
 	for range 8 {
 		revision, err := s.Revision(ctx)
 		if err != nil {
@@ -112,6 +118,19 @@ func (s *ContribStore) StageGuarded(ctx context.Context, it ContribItem, check f
 		var id int64
 		var duplicate bool
 		err = s.withRevision(ctx, revision, func(tx *sql.Tx) error {
+			var spelling string
+			err := tx.QueryRowContext(ctx, `SELECT i.tag FROM contrib_canonical c JOIN contrib_items i ON i.id=c.item_id
+				WHERE c.hash=? AND c.ideal=?`, it.Hash, ideal).Scan(&spelling)
+			if err == nil {
+				if spelling != it.Tag {
+					return ErrContribReserved
+				}
+				duplicate = true
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 			res, err := tx.ExecContext(ctx, insertContribItem, it.Kind, it.Tag, it.Tag2, it.Hash, it.Reason, it.Origin, time.Now().Unix())
 			if err != nil {
 				return err
@@ -121,9 +140,14 @@ func (s *ContribStore) StageGuarded(ctx context.Context, it ContribItem, check f
 				return err
 			}
 			duplicate = n == 0
-			if !duplicate {
-				id, err = res.LastInsertId()
+			if duplicate {
+				return nil
 			}
+			id, err = res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO contrib_canonical(hash,ideal,item_id) VALUES(?,?,?)`, it.Hash, ideal, id)
 			return err
 		})
 		if !errors.Is(err, ErrContribRevision) {

@@ -470,7 +470,14 @@ func (s *stager) stage(it ptr.ContribItem) (contract.ContribResult, int64) {
 	var dup bool
 	var err error
 	if it.Kind == ptr.ContribMappingAdd {
-		id, dup, err = s.store.StageGuarded(context.Background(), it, func(holds []ptr.MappingReservation) error {
+		ideal, known, idealErr := s.svc.IdealTag(it.Tag)
+		if idealErr != nil {
+			return s.fail(contract.ContribIneligible, idealErr.Error())
+		}
+		if !known || ideal == "" {
+			ideal = it.Tag
+		}
+		id, dup, err = s.store.StageGuarded(context.Background(), it, ideal, func(holds []ptr.MappingReservation) error {
 			if err := checkReservations(s.svc, it.Tag, holds); err != nil {
 				return err
 			}
@@ -478,7 +485,7 @@ func (s *stager) stage(it ptr.ContribItem) (contract.ContribResult, int64) {
 			if err != nil {
 				return err
 			}
-			return checkStagedAliases(s.svc, it.Tag, states)
+			return CheckRecordedMapping(s.svc.IdealTag, it.Tag, states)
 		})
 		if errors.Is(err, ptr.ErrContribReserved) {
 			return s.fail(contract.ContribDuplicate, err.Error())
@@ -504,9 +511,10 @@ func (s *stager) stage(it ptr.ContribItem) (contract.ContribResult, int64) {
 	return s.res, id
 }
 
-// StageGuarded validates the revision again under the SQLite writer lock.
-// The native exact-spelling retry path still owns genuinely unsent rows.
-func checkStagedAliases(svc Service, spelling string, states []ptr.BulkAddState) error {
+// CheckRecordedMapping compares a mapping with the register under the
+// current PTR graph. The caller checks the register revision before writing.
+// An exact queued spelling may be the caller's own row.
+func CheckRecordedMapping(resolve func(string) (string, bool, error), spelling string, states []ptr.BulkAddState) error {
 	for _, state := range states {
 		if state.State == "ineligible" || state.Tag == spelling && state.State == "queued" {
 			continue
@@ -514,11 +522,11 @@ func checkStagedAliases(svc Service, spelling string, states []ptr.BulkAddState)
 		if state.Tag == spelling {
 			return ptr.ErrContribReserved
 		}
-		want, wantKnown, err := svc.IdealTag(spelling)
+		want, wantKnown, err := resolve(spelling)
 		if err != nil {
 			return err
 		}
-		got, gotKnown, err := svc.IdealTag(state.Tag)
+		got, gotKnown, err := resolve(state.Tag)
 		if err != nil {
 			return err
 		}

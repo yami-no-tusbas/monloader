@@ -22,6 +22,7 @@ type ContribSender interface {
 	RefreshAccount(ctx context.Context) (*ptr.Account, error)
 	RefreshTagFilter(ctx context.Context) (*ptr.TagFilter, error)
 	PostUpdate(ctx context.Context, u *ptr.C2SUpdate) error
+	IdealTag(string) (string, bool, error)
 	Contrib() *ptr.ContribStore
 	Status() ptr.Status
 }
@@ -243,7 +244,7 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, "destination or PTR snapshot changed before sending")
 			break
 		}
-		if err := up.store.BeginEmission(ctx, chunk.items, destination); err != nil {
+		if err := up.prepareEmission(ctx, chunk.items, destination); err != nil {
 			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, "could not persist send intent: "+err.Error())
 			break
 		}
@@ -266,6 +267,39 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 		failed += up.commit(i, chunk, sent)
 	}
 	return sent, failed, nil
+}
+
+func (up *contribUpload) prepareEmission(ctx context.Context, items []ptr.ContribItem, destination string) error {
+	revision, err := up.store.Revision(ctx)
+	if err != nil {
+		return err
+	}
+	before := up.sender.Status()
+	for _, it := range items {
+		known, err := contrib.Resolved(up.sender, up.store, it, before.CoveredThrough)
+		if err != nil {
+			return err
+		}
+		if known {
+			return fmt.Errorf("contribution %d became obsolete before sending", it.ID)
+		}
+		if it.Kind != ptr.ContribMappingAdd {
+			continue
+		}
+		states, err := up.store.BulkAddStates(ctx, it.Hash, before.CoveredThrough)
+		if err != nil {
+			return err
+		}
+		if err := contrib.CheckRecordedMapping(up.sender.IdealTag, it.Tag, states); err != nil {
+			return err
+		}
+	}
+	after := up.sender.Status()
+	if !up.sender.CaughtUp() || up.sender.Contrib() != up.store || before.CoveredThrough != after.CoveredThrough ||
+		before.Progress.UpdateIndex != after.Progress.UpdateIndex || before.Progress.LastAppliedAt != after.Progress.LastAppliedAt {
+		return fmt.Errorf("PTR snapshot changed during send preparation")
+	}
+	return up.store.BeginEmission(ctx, revision, items, destination)
 }
 
 func (up *contribUpload) commit(i int, chunk contribChunk, sent map[string]int) (failed int) {

@@ -368,6 +368,7 @@ type ptrContribView struct {
 	Unsent       []ptrContribItemView
 	HasFailed    bool
 	HasRetryable bool
+	RetryableCount int
 	History      []ptrContribItemView
 	Page         int
 	TotalPages   int
@@ -486,7 +487,10 @@ func (s *Server) ptrContribData(r *http.Request, retryErr string) ptrContribView
 			row := contribItemView(mbBase, it.ID, it.Kind, it.Tag, it.Tag2, it.Hash)
 			row.Origin, row.Error = it.Origin, it.Error
 			row.Uncertain = it.Status == "uncertain"
-			v.HasRetryable = v.HasRetryable || it.Status == "staged" || it.Status == "failed"
+			if it.Status == "staged" || it.Status == "failed" {
+				v.HasRetryable = true
+				v.RetryableCount++
+			}
 			v.Unsent = append(v.Unsent, row)
 			if it.Status == "failed" {
 				v.HasFailed = true
