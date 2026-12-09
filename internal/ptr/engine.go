@@ -270,6 +270,9 @@ func (e *Engine) Delete() error {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	e.disableLocked()
+	if err := checkContribRemoval(e.cfg.DataPath); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	e.everReady = false
 	e.mu.Unlock()

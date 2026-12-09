@@ -21,7 +21,7 @@ type ContribSender interface {
 	CaughtUp() bool
 	RefreshAccount(ctx context.Context) (*ptr.Account, error)
 	RefreshTagFilter(ctx context.Context) (*ptr.TagFilter, error)
-	PostUpdate(ctx context.Context, u *ptr.C2SUpdate) error
+	PostUpdateTo(ctx context.Context, destination string, u *ptr.C2SUpdate) error
 	IdealTag(string) (string, bool, error)
 	Contrib() *ptr.ContribStore
 	Status() ptr.Status
@@ -184,7 +184,6 @@ type contribUpload struct {
 	chunks []contribChunk
 	// spans[ci] is the [start, end) range of queue items chunk ci owns.
 	spans [][2]int
-	total int
 }
 
 func (p *Processor) newContribUpload(job *queue.Job, sender ContribSender, store *ptr.ContribStore, chunks []contribChunk, denied []ptr.ContribItem) *contribUpload {
@@ -202,7 +201,6 @@ func (p *Processor) newContribUpload(job *queue.Job, sender ContribSender, store
 		}
 		up.spans[ci][1] = len(jobItems)
 	}
-	up.total = len(jobItems)
 	for _, it := range denied {
 		jobItems = append(jobItems, queue.Item{
 			PostID: ptr.ContribQueueLabel(it.Kind, it.Tag, it.Tag2),
@@ -248,17 +246,21 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, "could not persist send intent: "+err.Error())
 			break
 		}
-		if perr := up.sender.PostUpdate(ctx, chunk.update); perr != nil {
+		if err := ctx.Err(); err != nil {
+			up.rejectChunk(chunk, "job canceled before sending")
+			failed += up.failRemainder(i, outcome.ErrCodeCanceled, "job canceled before sending")
+			return sent, failed, err
+		}
+		if perr := up.sender.PostUpdateTo(ctx, cfg.Address, chunk.update); perr != nil {
 			note := "remote acceptance is unknown; reconcile before retrying"
 			if explicitRejection(perr) {
 				note = perr.Error()
-				for _, item := range chunk.items {
-					if err := up.store.RejectEmission(item.ID, note); err != nil {
-						logx.Warnf("contrib: recording explicit rejection for item %d: %v", item.ID, err)
-					}
-				}
+				up.rejectChunk(chunk, note)
 			}
-			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, note)
+			failed += up.failChunks(i, i+1, outcome.ErrCodePTRUnavailable, note)
+			if i+1 < len(up.chunks) {
+				failed += up.failRemainder(i+1, outcome.ErrCodePTRUnavailable, "not sent after an earlier chunk failed")
+			}
 			if ctx.Err() != nil {
 				return sent, failed, ctx.Err()
 			}
@@ -267,6 +269,14 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 		failed += up.commit(i, chunk, sent)
 	}
 	return sent, failed, nil
+}
+
+func (up *contribUpload) rejectChunk(chunk contribChunk, reason string) {
+	for _, item := range chunk.items {
+		if err := up.store.RejectEmission(item.ID, reason); err != nil {
+			logx.Warnf("contrib: recording explicit rejection for item %d: %v", item.ID, err)
+		}
+	}
 }
 
 func (up *contribUpload) prepareEmission(ctx context.Context, items []ptr.ContribItem, destination string) error {
@@ -328,8 +338,12 @@ func (up *contribUpload) commit(i int, chunk contribChunk, sent map[string]int) 
 // Both a failed post and a cancel end here, so no claimed row strands in
 // 'sending', where retry and rescind cannot reach it.
 func (up *contribUpload) failRemainder(i int, code, reason string) int {
+	return up.failChunks(i, len(up.chunks), code, reason)
+}
+
+func (up *contribUpload) failChunks(first, end int, code, reason string) int {
 	failed := 0
-	for _, c := range up.chunks[i:] {
+	for _, c := range up.chunks[first:end] {
 		for _, it := range c.items {
 			if ferr := up.store.FailItem(it.ID, reason); ferr != nil {
 				logx.Warnf("contrib: marking item %d failed: %v", it.ID, ferr)
@@ -337,7 +351,7 @@ func (up *contribUpload) failRemainder(i int, code, reason string) int {
 			failed++
 		}
 	}
-	for k := up.spans[i][0]; k < up.total; k++ {
+	for k := up.spans[first][0]; k < up.spans[end-1][1]; k++ {
 		up.job.UpdateItem(k, func(it *queue.Item) {
 			it.Status = queue.ItemFailed
 			it.Outcome = outcome.Failed
@@ -452,6 +466,9 @@ func packContribChunks(items []ptr.ContribItem) []contribChunk {
 }
 
 func explicitRejection(err error) bool {
+	if errors.Is(err, ptr.ErrContribDestinationChanged) {
+		return true
+	}
 	var reply *ptr.ServerError
 	if !errors.As(err, &reply) {
 		return false

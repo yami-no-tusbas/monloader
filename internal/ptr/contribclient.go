@@ -50,7 +50,20 @@ func (c *client) address() string {
 // Unlike get, doContrib keeps the server's own error text (a ban reason,
 // the velocity refusal) in a *ServerError: the operator reads it.
 func (c *client) doContrib(ctx context.Context, method, path string, q url.Values, body io.Reader) ([]byte, error) {
-	u := c.address() + path
+	return c.doContribTo(ctx, "", method, path, q, body)
+}
+
+// ErrContribDestinationChanged is returned before any request is sent.
+var ErrContribDestinationChanged = errors.New("PTR destination changed before sending")
+
+func (c *client) doContribTo(ctx context.Context, destination, method, path string, q url.Values, body io.Reader) ([]byte, error) {
+	c.keyMu.RLock()
+	addr, key := c.addr, c.accessKey
+	c.keyMu.RUnlock()
+	if destination != "" && addr != destination {
+		return nil, ErrContribDestinationChanged
+	}
+	u := addr + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
@@ -58,7 +71,7 @@ func (c *client) doContrib(ctx context.Context, method, path string, q url.Value
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Hydrus-Key", c.key())
+	req.Header.Set("Hydrus-Key", key)
 	if method == http.MethodPost {
 		// hydrus documents this type for its zlib-compressed JSON bodies.
 		req.Header.Set("Content-Type", "application/json")
@@ -136,10 +149,14 @@ func (c *client) FetchTagFilter(ctx context.Context) (*TagFilter, error) {
 }
 
 func (c *client) PostUpdate(ctx context.Context, u *C2SUpdate) error {
+	return c.postUpdateTo(ctx, "", u)
+}
+
+func (c *client) postUpdateTo(ctx context.Context, destination string, u *C2SUpdate) error {
 	body, err := u.EncodePOSTBody()
 	if err != nil {
 		return err
 	}
-	_, err = c.doContrib(ctx, http.MethodPost, "/update", nil, bytes.NewReader(body))
+	_, err = c.doContribTo(ctx, destination, http.MethodPost, "/update", nil, bytes.NewReader(body))
 	return err
 }

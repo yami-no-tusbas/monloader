@@ -243,6 +243,10 @@ func (e *Engine) PostUpdate(ctx context.Context, u *C2SUpdate) error {
 	return e.client.PostUpdate(ctx, u)
 }
 
+func (e *Engine) PostUpdateTo(ctx context.Context, destination string, u *C2SUpdate) error {
+	return e.client.postUpdateTo(ctx, destination, u)
+}
+
 // RefreshAccount skips the cache: a send must see a ban at once, not a
 // TTL later. A failed fetch keeps the cached account, whose ban the send
 // gate falls back on.

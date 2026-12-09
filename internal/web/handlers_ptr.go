@@ -360,19 +360,18 @@ type ptrContribItemView struct {
 }
 
 type ptrContribView struct {
-	OOB          bool
-	NoAccount    bool
-	NotReady     bool
-	SendRunning  bool
-	Activity     ptrActivityView
-	Unsent       []ptrContribItemView
-	HasFailed    bool
-	HasRetryable bool
+	OOB            bool
+	NoAccount      bool
+	NotReady       bool
+	SendRunning    bool
+	Activity       ptrActivityView
+	Unsent         []ptrContribItemView
+	HasFailed      bool
 	RetryableCount int
-	History      []ptrContribItemView
-	Page         int
-	TotalPages   int
-	RetryErr     string
+	History        []ptrContribItemView
+	Page           int
+	TotalPages     int
+	RetryErr       string
 }
 
 type ptrActivityCell struct {
@@ -488,7 +487,6 @@ func (s *Server) ptrContribData(r *http.Request, retryErr string) ptrContribView
 			row.Origin, row.Error = it.Origin, it.Error
 			row.Uncertain = it.Status == "uncertain"
 			if it.Status == "staged" || it.Status == "failed" {
-				v.HasRetryable = true
 				v.RetryableCount++
 			}
 			v.Unsent = append(v.Unsent, row)

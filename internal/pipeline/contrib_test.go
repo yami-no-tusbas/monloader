@@ -100,7 +100,7 @@ func (s *stubSender) RefreshTagFilter(context.Context) (*ptr.TagFilter, error) {
 	return ptr.NewTagFilter(nil), nil
 }
 
-func (s *stubSender) PostUpdate(_ context.Context, u *ptr.C2SUpdate) error {
+func (s *stubSender) PostUpdateTo(_ context.Context, _ string, u *ptr.C2SUpdate) error {
 	if s.onPost != nil {
 		s.onPost()
 	}

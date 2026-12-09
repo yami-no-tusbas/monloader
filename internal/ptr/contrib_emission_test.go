@@ -3,8 +3,57 @@ package ptr
 import (
 	"bytes"
 	"context"
+	"os"
+	"os/exec"
 	"testing"
 )
+
+func TestContribAmbiguousIntentSurvivesProcessExit(t *testing.T) {
+	ctx := context.Background()
+	if path := os.Getenv("FEAT003_EMISSION_TEST_DB"); path != "" {
+		s, err := OpenContribStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _, err := s.Stage(ContribItem{Kind: ContribMappingAdd, Tag: "test", Hash: bytes.Repeat([]byte{1}, 32)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := s.ClaimIDs([]int64{id})
+		if err != nil || len(items) != 1 {
+			t.Fatalf("claim: %v %v", items, err)
+		}
+		rev, err := s.Revision(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.BeginEmission(ctx, rev, items, "https://fixture.invalid"); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(37)
+	}
+	path := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestContribAmbiguousIntentSurvivesProcessExit$")
+	cmd.Env = append(os.Environ(), "FEAT003_EMISSION_TEST_DB="+path)
+	if out, err := cmd.CombinedOutput(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 37 {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	s, err := OpenContribStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if items, err := s.ClaimBacklog(); err != nil || len(items) != 0 {
+		t.Fatalf("in-flight contribution was replayable: %+v %v", items, err)
+	}
+	var destination, attempt string
+	if err := s.db.QueryRow("SELECT destination,attempt FROM contrib_emission").Scan(&destination, &attempt); err != nil || destination != "https://fixture.invalid" || attempt == "" {
+		t.Fatalf("attempt evidence: %q %q %v", destination, attempt, err)
+	}
+	if err := checkContribRemoval(path); err == nil {
+		t.Fatal("index reset would erase the unresolved emission")
+	}
+}
 
 func TestContribEmissionRecoveryCheckpoints(t *testing.T) {
 	for _, point := range []string{"before intent", "in flight", "after acknowledgement", "known rejection"} {

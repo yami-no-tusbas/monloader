@@ -29,6 +29,12 @@ func TestContribAcceptedButLostReplyNeverReplays(t *testing.T) {
 	}
 	q := contribQueue(t, sender)
 	waitJob(t, q, q.EnqueueContrib([]int64{id}, false))
+	q.Pause()
+	queued := q.EnqueueContrib(nil, true)
+	if err := q.CancelSeries(queued); err != nil {
+		t.Fatal(err)
+	}
+	q.Resume()
 	waitJob(t, q, q.EnqueueContrib(nil, true))
 	if sender.calls != 1 {
 		t.Fatalf("ambiguous submission produced %d simulated POSTs", sender.calls)

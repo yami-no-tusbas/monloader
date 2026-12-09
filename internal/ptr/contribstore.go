@@ -2,6 +2,7 @@ package ptr
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -73,7 +74,8 @@ CREATE TABLE IF NOT EXISTS contrib_log (
 CREATE INDEX IF NOT EXISTS contrib_log_kind_tag_hash ON contrib_log (kind, tag, hash);
 CREATE INDEX IF NOT EXISTS contrib_log_committed_at ON contrib_log (committed_at);
 CREATE TABLE IF NOT EXISTS contrib_emission (
-	item_id INTEGER PRIMARY KEY, destination TEXT NOT NULL, started_at INTEGER NOT NULL
+	item_id INTEGER PRIMARY KEY, destination TEXT NOT NULL, started_at INTEGER NOT NULL,
+	attempt TEXT NOT NULL DEFAULT ''
 );
 `
 
@@ -103,7 +105,9 @@ type ContribLogRow struct {
 }
 
 func OpenContribStore(dataPath string) (*ContribStore, error) {
-	db, err := sql.Open("sqlite", dsn(filepath.Join(dataPath, contribFile), 1024))
+	// Keep the committed intent durable before a network side effect.
+	durableDSN := strings.Replace(dsn(filepath.Join(dataPath, contribFile), 1024), "synchronous(normal)", "synchronous(full)", 1)
+	db, err := sql.Open("sqlite", durableDSN)
 	if err != nil {
 		return nil, fmt.Errorf("opening contrib store: %w", err)
 	}
@@ -133,12 +137,25 @@ func initializeContribStore(db *sql.DB) error {
 	if _, err := tx.Exec(contribSchema + bulkReservationSchema); err != nil {
 		return err
 	}
+	var hasAttempt bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('contrib_emission') WHERE name='attempt')").Scan(&hasAttempt); err != nil {
+		return err
+	}
+	if !hasAttempt {
+		if _, err := tx.Exec("ALTER TABLE contrib_emission ADD COLUMN attempt TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	if !tracked {
 		// The previous sender could leave both of these states after an
 		// unacknowledged POST. Nothing distinguishes those from local failures.
 		if _, err := tx.Exec(`UPDATE contrib_items SET status='uncertain',
 			error='Existing contribution has no verifiable receipt; reconcile before retrying'
 			WHERE status IN ('sending','failed')`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO contrib_emission(item_id,destination,started_at)
+			SELECT id,'',0 FROM contrib_items WHERE status='uncertain'`); err != nil {
 			return err
 		}
 	}
@@ -151,6 +168,28 @@ func initializeContribStore(db *sql.DB) error {
 }
 
 func (s *ContribStore) Close() error { return s.db.Close() }
+
+func checkContribRemoval(dataPath string) error {
+	path := filepath.Join(dataPath, contribFile)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", dsn(path, 1024))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var unresolved bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM contrib_items WHERE status='uncertain')").Scan(&unresolved); err != nil {
+		return err
+	}
+	if unresolved {
+		return errors.New("PTR contributions still await reconciliation")
+	}
+	return nil
+}
 
 func removeContribStore(dataPath string) error {
 	base := filepath.Join(dataPath, contribFile)
@@ -227,6 +266,8 @@ func (s *ContribStore) ClaimBacklog() ([]ContribItem, error) {
 // BeginEmission commits the intent for every row in the request before
 // sending any bytes. Uncertain rows survive a failed write or process exit.
 func (s *ContribStore) BeginEmission(ctx context.Context, revision int64, items []ContribItem, destination string) error {
+	attempt := rand.Text()
+	startedAt := time.Now().Unix()
 	return s.withRevision(ctx, revision, func(tx *sql.Tx) error {
 		for _, item := range items {
 			result, err := tx.ExecContext(ctx, `UPDATE contrib_items SET status='uncertain',
@@ -237,8 +278,8 @@ func (s *ContribStore) BeginEmission(ctx context.Context, revision int64, items 
 			if n, err := result.RowsAffected(); err != nil || n != 1 {
 				return fmt.Errorf("contribution %d is no longer claimed", item.ID)
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO contrib_emission(item_id,destination,started_at) VALUES(?,?,?)`,
-				item.ID, destination, time.Now().Unix()); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO contrib_emission(item_id,destination,started_at,attempt) VALUES(?,?,?,?)`,
+				item.ID, destination, startedAt, attempt); err != nil {
 				return err
 			}
 		}
