@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS contrib_reservations (
  PRIMARY KEY(hash,ideal)
 );
 CREATE TRIGGER IF NOT EXISTS contrib_revision_items_i AFTER INSERT ON contrib_items BEGIN UPDATE contrib_revision SET revision=revision+1; END;
+CREATE TRIGGER IF NOT EXISTS contrib_revision_items_u AFTER UPDATE OF status ON contrib_items BEGIN UPDATE contrib_revision SET revision=revision+1; END;
 CREATE TRIGGER IF NOT EXISTS contrib_revision_items_d AFTER DELETE ON contrib_items BEGIN UPDATE contrib_revision SET revision=revision+1; END;
 CREATE TRIGGER IF NOT EXISTS contrib_revision_log_i AFTER INSERT ON contrib_log BEGIN UPDATE contrib_revision SET revision=revision+1; END;
 CREATE TRIGGER IF NOT EXISTS contrib_revision_log_u AFTER UPDATE ON contrib_log BEGIN UPDATE contrib_revision SET revision=revision+1; END;

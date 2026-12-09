@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS contrib_log (
 );
 CREATE INDEX IF NOT EXISTS contrib_log_kind_tag_hash ON contrib_log (kind, tag, hash);
 CREATE INDEX IF NOT EXISTS contrib_log_committed_at ON contrib_log (committed_at);
+CREATE TABLE IF NOT EXISTS contrib_emission (
+	item_id INTEGER PRIMARY KEY, destination TEXT NOT NULL, started_at INTEGER NOT NULL
+);
 `
 
 type ContribItem struct {
@@ -105,15 +108,9 @@ func OpenContribStore(dataPath string) (*ContribStore, error) {
 		return nil, fmt.Errorf("opening contrib store: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(contribSchema + bulkReservationSchema); err != nil {
+	if err := initializeContribStore(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("creating contrib schema: %w", err)
-	}
-	// Rows a crash left mid-send go back to staged; the server's
-	// idempotency makes the re-send safe.
-	if _, err := db.Exec(`UPDATE contrib_items SET status = 'staged' WHERE status = 'sending'`); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("resetting sending rows: %w", err)
 	}
 	s := &ContribStore{db: db}
 	if err := s.PruneLog(); err != nil {
@@ -121,6 +118,36 @@ func OpenContribStore(dataPath string) (*ContribStore, error) {
 		return nil, fmt.Errorf("pruning the contribution log: %w", err)
 	}
 	return s, nil
+}
+
+func initializeContribStore(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var tracked bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='contrib_emission')`).Scan(&tracked); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(contribSchema + bulkReservationSchema); err != nil {
+		return err
+	}
+	if !tracked {
+		// The previous sender could leave both of these states after an
+		// unacknowledged POST. Nothing distinguishes those from local failures.
+		if _, err := tx.Exec(`UPDATE contrib_items SET status='uncertain',
+			error='Existing contribution has no verifiable receipt; reconcile before retrying'
+			WHERE status IN ('sending','failed')`); err != nil {
+			return err
+		}
+	}
+	// In the new format sending is only a local claim. BeginEmission
+	// switches it to uncertain transactionally before calling the sender.
+	if _, err := tx.Exec(`UPDATE contrib_items SET status='staged' WHERE status='sending'`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *ContribStore) Close() error { return s.db.Close() }
@@ -197,6 +224,48 @@ func (s *ContribStore) ClaimBacklog() ([]ContribItem, error) {
 	return s.claimWhere(`status IN ('staged', 'failed')`)
 }
 
+// BeginEmission commits the intent for every row in the request before
+// sending any bytes. Uncertain rows survive a failed write or process exit.
+func (s *ContribStore) BeginEmission(ctx context.Context, items []ContribItem, destination string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, item := range items {
+		result, err := tx.ExecContext(ctx, `UPDATE contrib_items SET status='uncertain',
+			error='Remote acceptance is unknown; reconcile before retrying' WHERE id=? AND status='sending'`, item.ID)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("contribution %d is no longer claimed", item.ID)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO contrib_emission(item_id,destination,started_at) VALUES(?,?,?)`,
+			item.ID, destination, time.Now().Unix()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// RejectEmission makes an item eligible for explicit retry after a known
+// rejection. Transport failures and ambiguous replies never call this method.
+func (s *ContribStore) RejectEmission(id int64, msg string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE contrib_items SET status='failed', error=? WHERE id=? AND status='uncertain'`, msg, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM contrib_emission WHERE item_id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *ContribStore) Complete(it ContribItem) (logID int64, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -225,7 +294,15 @@ func (s *ContribStore) Complete(it ContribItem) (logID int64, err error) {
 			return 0, err
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM contrib_items WHERE id = ?`, it.ID); err != nil {
+	removed, err := tx.Exec(`DELETE FROM contrib_items WHERE id=? AND kind=? AND tag=? AND tag2=? AND hash IS ?
+		AND status IN ('sending','uncertain')`, it.ID, it.Kind, it.Tag, it.Tag2, it.Hash)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := removed.RowsAffected(); err != nil || n != 1 {
+		return 0, fmt.Errorf("contribution %d no longer has a matching in-flight row", it.ID)
+	}
+	if _, err := tx.Exec(`DELETE FROM contrib_emission WHERE item_id = ?`, it.ID); err != nil {
 		return 0, err
 	}
 	logID, err = res.LastInsertId()
@@ -245,7 +322,7 @@ func (s *ContribStore) PruneLog() error {
 }
 
 func (s *ContribStore) FailItem(id int64, msg string) error {
-	_, err := s.db.Exec(`UPDATE contrib_items SET status = 'failed', error = ? WHERE id = ?`, msg, id)
+	_, err := s.db.Exec(`UPDATE contrib_items SET status = 'failed', error = ? WHERE id = ? AND status != 'uncertain'`, msg, id)
 	return err
 }
 
@@ -408,7 +485,7 @@ func queryAll[T any](ctx context.Context, q rowsQuerier, fields func(*T) []any, 
 }
 
 func (s *ContribStore) Drop(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM contrib_items WHERE id = ?`, id)
+	_, err := s.db.Exec(`DELETE FROM contrib_items WHERE id = ? AND status != 'uncertain'`, id)
 	return err
 }
 
@@ -418,7 +495,7 @@ func (s *ContribStore) StagedID(kind, tag, tag2 string, hash []byte) (int64, boo
 		hash = []byte{}
 	}
 	return scanOne[int64](s.db.QueryRow(
-		`SELECT id FROM contrib_items WHERE kind = ? AND tag = ? AND tag2 = ? AND hash IS ?`,
+		`SELECT id FROM contrib_items WHERE kind = ? AND tag = ? AND tag2 = ? AND hash IS ? AND status IN ('staged','failed')`,
 		kind, tag, tag2, hash,
 	))
 }

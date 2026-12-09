@@ -346,30 +346,32 @@ func (s *Server) ptrRevealKey(w http.ResponseWriter, r *http.Request) {
 }
 
 type ptrContribItemView struct {
-	ID      int64
-	Kind    string
-	Label   string
-	Link    string
-	Origin  string
-	Error   string
-	Sent    string
-	Outcome string
+	ID        int64
+	Kind      string
+	Label     string
+	Link      string
+	Origin    string
+	Error     string
+	Sent      string
+	Outcome   string
+	Uncertain bool
 	// Only an applied mapping add has an honest withdraw: a removal petition.
 	Rescindable bool
 }
 
 type ptrContribView struct {
-	OOB         bool
-	NoAccount   bool
-	NotReady    bool
-	SendRunning bool
-	Activity    ptrActivityView
-	Unsent      []ptrContribItemView
-	HasFailed   bool
-	History     []ptrContribItemView
-	Page        int
-	TotalPages  int
-	RetryErr    string
+	OOB          bool
+	NoAccount    bool
+	NotReady     bool
+	SendRunning  bool
+	Activity     ptrActivityView
+	Unsent       []ptrContribItemView
+	HasFailed    bool
+	HasRetryable bool
+	History      []ptrContribItemView
+	Page         int
+	TotalPages   int
+	RetryErr     string
 }
 
 type ptrActivityCell struct {
@@ -483,6 +485,8 @@ func (s *Server) ptrContribData(r *http.Request, retryErr string) ptrContribView
 		for _, it := range unsent {
 			row := contribItemView(mbBase, it.ID, it.Kind, it.Tag, it.Tag2, it.Hash)
 			row.Origin, row.Error = it.Origin, it.Error
+			row.Uncertain = it.Status == "uncertain"
+			v.HasRetryable = v.HasRetryable || it.Status == "staged" || it.Status == "failed"
 			v.Unsent = append(v.Unsent, row)
 			if it.Status == "failed" {
 				v.HasFailed = true

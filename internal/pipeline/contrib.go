@@ -2,7 +2,9 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"time"
 
@@ -28,11 +30,7 @@ type ContribSender interface {
 // counts as one row.
 const contribChunkWeight = 100
 
-const contribPostRetries = 3
-
 const errContribDenied = "the account has no permission to send this"
-
-var contribRetryBackoff = 2 * time.Second
 
 type contribChunk struct {
 	update *ptr.C2SUpdate
@@ -219,7 +217,14 @@ func (p *Processor) newContribUpload(job *queue.Job, sender ContribSender, store
 // An accepted chunk stays committed whatever happens later: the ledger
 // must match what the server took.
 func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed int, err error) {
-	sleep := time.Duration(up.p.cfg.Current().PTR.CommitSleep * float64(time.Second))
+	cfg := up.p.cfg.Current().PTR
+	sleep := time.Duration(cfg.CommitSleep * float64(time.Second))
+	destination := cfg.Address
+	if target, err := url.Parse(destination); err == nil {
+		destination = target.Scheme + "://" + target.Host + target.EscapedPath()
+	} else {
+		destination = ""
+	}
 	sent = map[string]int{}
 	for i, chunk := range up.chunks {
 		if i > 0 && sleep > 0 {
@@ -230,30 +235,52 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 				return sent, failed, ctx.Err()
 			}
 		}
-		if perr := up.p.postContribChunk(ctx, up.sender, chunk); perr != nil {
-			if ctx.Err() != nil {
-				failed += up.failRemainder(i, outcome.ErrCodeCanceled, "job canceled before sending")
-				return sent, failed, ctx.Err()
-			}
-			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, perr.Error())
+		if ctx.Err() != nil {
+			failed += up.failRemainder(i, outcome.ErrCodeCanceled, "job canceled before sending")
+			return sent, failed, ctx.Err()
+		}
+		if up.p.cfg.Current().PTR.Address != cfg.Address || !up.sender.CaughtUp() {
+			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, "destination or PTR snapshot changed before sending")
 			break
 		}
-		up.commit(i, chunk, sent)
+		if err := up.store.BeginEmission(ctx, chunk.items, destination); err != nil {
+			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, "could not persist send intent: "+err.Error())
+			break
+		}
+		if perr := up.sender.PostUpdate(ctx, chunk.update); perr != nil {
+			note := "remote acceptance is unknown; reconcile before retrying"
+			if explicitRejection(perr) {
+				note = perr.Error()
+				for _, item := range chunk.items {
+					if err := up.store.RejectEmission(item.ID, note); err != nil {
+						logx.Warnf("contrib: recording explicit rejection for item %d: %v", item.ID, err)
+					}
+				}
+			}
+			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, note)
+			if ctx.Err() != nil {
+				return sent, failed, ctx.Err()
+			}
+			break
+		}
+		failed += up.commit(i, chunk, sent)
 	}
 	return sent, failed, nil
 }
 
-func (up *contribUpload) commit(i int, chunk contribChunk, sent map[string]int) {
-	for _, it := range chunk.items {
+func (up *contribUpload) commit(i int, chunk contribChunk, sent map[string]int) (failed int) {
+	for j, it := range chunk.items {
+		k := up.spans[i][0] + j
 		if _, cerr := up.store.Complete(it); cerr != nil {
 			logx.Warnf("contrib: recording item %d in the ledger: %v", it.ID, cerr)
-			if ferr := up.store.FailItem(it.ID, "sent, but not recorded in the ledger: "+cerr.Error()); ferr != nil {
-				logx.Warnf("contrib: marking item %d failed: %v", it.ID, ferr)
-			}
+			up.job.UpdateItem(k, func(item *queue.Item) {
+				item.Status, item.Outcome = queue.ItemFailed, outcome.Failed
+				item.ErrorCode, item.Error = outcome.ErrCodePTRUnavailable, "remote acknowledgement could not be recorded; reconcile before retrying"
+			})
+			failed++
+			continue
 		}
 		sent[it.Kind]++
-	}
-	for k := up.spans[i][0]; k < up.spans[i][1]; k++ {
 		up.job.UpdateItem(k, func(it *queue.Item) { it.Status = queue.ItemDownloaded })
 		up.job.UpdateItem(k, func(it *queue.Item) { it.Status = queue.ItemUploaded })
 		up.job.UpdateItem(k, func(it *queue.Item) {
@@ -261,6 +288,7 @@ func (up *contribUpload) commit(i int, chunk contribChunk, sent map[string]int) 
 			it.Outcome = outcome.Created
 		})
 	}
+	return failed
 }
 
 // Both a failed post and a cancel end here, so no claimed row strands in
@@ -389,25 +417,17 @@ func packContribChunks(items []ptr.ContribItem) []contribChunk {
 	return chunks
 }
 
-func (p *Processor) postContribChunk(ctx context.Context, sender ContribSender, chunk contribChunk) error {
-	var err error
-	for attempt := 0; attempt < contribPostRetries; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-time.After(time.Duration(attempt) * contribRetryBackoff):
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		err = sender.PostUpdate(ctx, chunk.update)
-		if err == nil {
-			return nil
-		}
-		if !ptr.IsRetryable(err) {
-			return err
-		}
+func explicitRejection(err error) bool {
+	var reply *ptr.ServerError
+	if !errors.As(err, &reply) {
+		return false
 	}
-	return err
+	switch reply.Status {
+	case 400, 401, 403, 404, 405, 413, 415, 422:
+		return true
+	default:
+		return false
+	}
 }
 
 func contribSummary(sent map[string]int, droppedKnown, droppedFiltered, failed int) string {
@@ -419,7 +439,7 @@ func contribSummary(sent map[string]int, droppedKnown, droppedFiltered, failed i
 		line += fmt.Sprintf("; dropped %d (already on the PTR), %d (server tag filter)", droppedKnown, droppedFiltered)
 	}
 	if failed > 0 {
-		line += fmt.Sprintf("; %d failed, kept for retry", failed)
+		line += fmt.Sprintf("; %d failed or awaiting reconciliation", failed)
 	}
 	return line
 }

@@ -150,9 +150,6 @@ func contribQueue(t *testing.T, sender *stubSender) *queue.Queue {
 
 func contribQueueSleep(t *testing.T, sender *stubSender, sleep float64) *queue.Queue {
 	t.Helper()
-	prevBackoff := contribRetryBackoff
-	contribRetryBackoff = 0
-	t.Cleanup(func() { contribRetryBackoff = prevBackoff })
 	cfg := config.Default()
 	cfg.PTR.CommitSleep = sleep
 	cfg.Monbooru.WebURL = "http://mb.example"
@@ -330,7 +327,7 @@ func TestContribRescindReadsRescindedOnceThePetitionIsSent(t *testing.T) {
 	}
 }
 
-func TestContribSendLedgerFailureKeepsTheRowRetryable(t *testing.T) {
+func TestContribSendLedgerFailureKeepsTheRowUncertain(t *testing.T) {
 	dir := t.TempDir()
 	store, err := ptr.OpenContribStore(dir)
 	if err != nil {
@@ -358,8 +355,8 @@ func TestContribSendLedgerFailureKeepsTheRowRetryable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(unsent) != 1 || unsent[0].Status != "failed" || !strings.Contains(unsent[0].Error, "not recorded") {
-		t.Errorf("unsent = %+v, want the row back as failed, not stranded in sending", unsent)
+	if len(unsent) != 1 || unsent[0].Status != "uncertain" || !strings.Contains(unsent[0].Error, "reconcile") {
+		t.Errorf("unsent = %+v, want an unresolved emission", unsent)
 	}
 }
 
@@ -397,7 +394,7 @@ func TestContribSendPartialFailure(t *testing.T) {
 	sender := newContribSender(store)
 	ids := stageBulk(t, store, 0x01, 120)
 	sender.failFrom = 1
-	sender.failErr = &ptr.ServerError{Status: 509, Message: "no bandwidth for you right now"}
+	sender.failErr = &ptr.ServerError{Status: 400, Message: "bad request"}
 
 	q := contribQueue(t, sender)
 	snap := waitJob(t, q, q.EnqueueContrib(ids, false))
@@ -412,11 +409,11 @@ func TestContribSendPartialFailure(t *testing.T) {
 	if unsent != 20 || failed != 20 {
 		t.Errorf("counts = %d/%d, want 20 failed leftovers", unsent, failed)
 	}
-	if !strings.Contains(snap.Note, "20 failed, kept for retry") {
+	if !strings.Contains(snap.Note, "20 failed or awaiting reconciliation") {
 		t.Errorf("note = %q", snap.Note)
 	}
 	for _, it := range mustUnsent(t, store) {
-		if !strings.Contains(it.Error, "no bandwidth") {
+		if !strings.Contains(it.Error, "bad request") {
 			t.Errorf("leftover error = %q, want the server text kept", it.Error)
 		}
 	}

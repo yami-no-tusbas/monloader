@@ -986,8 +986,8 @@ func TestPTRContribCommittedAddDedup(t *testing.T) {
 
 	stub.status.CoveredThrough = time.Now().Unix() + 10
 	out = postOK(t, srv.URL+"/api/v1/ptr/contrib", body, "stage after coverage")
-	if got := out["results"].([]any)[0].(map[string]any)["result"]; got != "staged" {
-		t.Errorf("re-stage after coverage = %v, want staged", got)
+	if got := out["results"].([]any)[0].(map[string]any)["result"]; got != "duplicate" {
+		t.Errorf("re-stage after coverage = %v, want duplicate until the result is resolved", got)
 	}
 }
 

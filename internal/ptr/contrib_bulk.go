@@ -9,7 +9,8 @@ type BulkAddState struct {
 // BulkAddStates reads queue and ledger in the same SQLite statement.
 func (s *ContribStore) BulkAddStates(ctx context.Context, hash []byte, covered int64) ([]BulkAddState, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT tag, 'queued' FROM contrib_items WHERE kind = ? AND hash = ?
+		SELECT tag, CASE WHEN status='uncertain' THEN 'unknown' ELSE 'queued' END
+		FROM contrib_items WHERE kind = ? AND hash = ?
 		UNION ALL
 		SELECT tag, CASE
 			WHEN outcome IN (?, ?) THEN 'ineligible'
