@@ -474,8 +474,14 @@ func explicitRejection(err error) bool {
 		return false
 	}
 	switch reply.Status {
-	case 400, 401, 403, 404, 405, 413, 415, 422:
-		return true
+	case 400:
+		return reply.ExceptionType == "BadRequestException"
+	case 401:
+		return reply.ExceptionType == "MissingCredentialsException"
+	case 403:
+		return reply.ExceptionType == "InsufficientCredentialsException"
+	case 422:
+		return reply.ExceptionType == "UnprocessableEntity"
 	default:
 		return false
 	}

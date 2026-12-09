@@ -1,11 +1,40 @@
 package pipeline
 
 import (
+	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/monbooru/monloader/internal/ptr"
 )
+
+func TestContribCancelDuringPostKeepsUnknownAcceptance(t *testing.T) {
+	store := newContribStore(t)
+	ids := stageBulk(t, store, 3, 1)
+	sender := newContribSender(store)
+	started := make(chan struct{})
+	sender.postOverride = func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	q := contribQueue(t, sender)
+	job := q.EnqueueContrib(ids, false)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("simulated POST never started")
+	}
+	if err := q.CancelSeries(job); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, q, q.EnqueueContrib(nil, true))
+	rows := mustUnsent(t, store)
+	if len(rows) != 1 || rows[0].Status != "uncertain" || sender.calls != 1 {
+		t.Fatalf("cancellation lost the intent or replayed it: %+v, %d", rows, sender.calls)
+	}
+}
 
 func TestContribAcceptedButLostReplyNeverReplays(t *testing.T) {
 	path := t.TempDir()

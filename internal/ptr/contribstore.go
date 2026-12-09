@@ -147,11 +147,11 @@ func initializeContribStore(db *sql.DB) error {
 		}
 	}
 	if !tracked {
-		// The previous sender could leave both of these states after an
-		// unacknowledged POST. Nothing distinguishes those from local failures.
+		// The previous sender could leave failed or sending rows after an
+		// unacknowledged POST and reset sending to staged at startup.
 		if _, err := tx.Exec(`UPDATE contrib_items SET status='uncertain',
 			error='Existing contribution has no verifiable receipt; reconcile before retrying'
-			WHERE status IN ('sending','failed')`); err != nil {
+			WHERE status IN ('staged','sending','failed')`); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO contrib_emission(item_id,destination,started_at)
@@ -182,7 +182,9 @@ func checkContribRemoval(dataPath string) error {
 	}
 	defer db.Close()
 	var unresolved bool
-	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM contrib_items WHERE status='uncertain')").Scan(&unresolved); err != nil {
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM contrib_items WHERE status='uncertain' OR
+		(status IN ('staged','sending','failed') AND NOT EXISTS(
+			SELECT 1 FROM sqlite_master WHERE name='contrib_emission')))`).Scan(&unresolved); err != nil {
 		return err
 	}
 	if unresolved {

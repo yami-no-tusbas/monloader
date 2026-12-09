@@ -4,11 +4,34 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/monbooru/monloader/internal/config"
 )
+
+func TestContribTransportRejectsChangedDestinationAndUnexpectedReceipt(t *testing.T) {
+	var posts atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/update" {
+			t.Error("unexpected simulated request")
+		}
+		posts.Add(1)
+		_, _ = w.Write([]byte("<html>unexpected gateway response</html>"))
+	}))
+	defer fake.Close()
+	c := newClient(config.PTRConfig{Address: fake.URL})
+	ctx := context.Background()
+	if err := c.postUpdateTo(ctx, fake.URL+"/different", specTestUpdate(t)); !errors.Is(err, ErrContribDestinationChanged) || posts.Load() != 0 {
+		t.Fatalf("changed destination: posts=%d, error=%v", posts.Load(), err)
+	}
+	if err := c.postUpdateTo(ctx, fake.URL, specTestUpdate(t)); err == nil || posts.Load() != 1 {
+		t.Fatalf("unexpected acknowledgement: posts=%d, error=%v", posts.Load(), err)
+	}
+}
 
 func contribClient(t *testing.T, f *fakeRepo) *client {
 	t.Helper()

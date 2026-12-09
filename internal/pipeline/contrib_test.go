@@ -19,20 +19,21 @@ import (
 )
 
 type stubSender struct {
-	store    *ptr.ContribStore
-	noKey    bool
-	notReady bool
-	banned   bool
-	banMsg   string
-	accErr   error
-	filter   *ptr.TagFilter
-	ideals   map[string]bool
-	raws     map[string]bool
-	siblings map[string]bool
-	parents  map[string]bool
-	covered  int64
-	perms    map[int]int
-	onPost   func()
+	store        *ptr.ContribStore
+	noKey        bool
+	notReady     bool
+	banned       bool
+	banMsg       string
+	accErr       error
+	filter       *ptr.TagFilter
+	ideals       map[string]bool
+	raws         map[string]bool
+	siblings     map[string]bool
+	parents      map[string]bool
+	covered      int64
+	perms        map[int]int
+	onPost       func()
+	postOverride func(context.Context) error
 
 	failFrom int
 	failErr  error
@@ -100,12 +101,15 @@ func (s *stubSender) RefreshTagFilter(context.Context) (*ptr.TagFilter, error) {
 	return ptr.NewTagFilter(nil), nil
 }
 
-func (s *stubSender) PostUpdateTo(_ context.Context, _ string, u *ptr.C2SUpdate) error {
+func (s *stubSender) PostUpdateTo(ctx context.Context, _ string, u *ptr.C2SUpdate) error {
 	if s.onPost != nil {
 		s.onPost()
 	}
 	call := s.calls
 	s.calls++
+	if s.postOverride != nil {
+		return s.postOverride(ctx)
+	}
 	if s.failFrom >= 0 && call >= s.failFrom {
 		return s.failErr
 	}
@@ -395,7 +399,7 @@ func TestContribSendPartialFailure(t *testing.T) {
 	sender := newContribSender(store)
 	ids := stageBulk(t, store, 0x01, 120)
 	sender.failFrom = 1
-	sender.failErr = &ptr.ServerError{Status: 400, Message: "bad request"}
+	sender.failErr = &ptr.ServerError{Status: 400, Message: "bad request", ExceptionType: "BadRequestException"}
 
 	q := contribQueue(t, sender)
 	snap := waitJob(t, q, q.EnqueueContrib(ids, false))

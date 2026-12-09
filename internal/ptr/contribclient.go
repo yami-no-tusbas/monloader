@@ -157,6 +157,14 @@ func (c *client) postUpdateTo(ctx context.Context, destination string, u *C2SUpd
 	if err != nil {
 		return err
 	}
-	_, err = c.doContribTo(ctx, destination, http.MethodPost, "/update", nil, bytes.NewReader(body))
-	return err
+	receipt, err := c.doContribTo(ctx, destination, http.MethodPost, "/update", nil, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	// The repository's update resource returns a 200 with no response
+	// body. A gateway error page must not be mistaken for that receipt.
+	if len(receipt) != 0 {
+		return errors.New("unexpected PTR update acknowledgement")
+	}
+	return nil
 }

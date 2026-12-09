@@ -3,10 +3,50 @@ package ptr
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 )
+
+func TestContribLegacyQueueIsNotReplayedOnUpgrade(t *testing.T) {
+	path := t.TempDir()
+	db, err := sql.Open("sqlite", dsn(filepath.Join(path, contribFile), 1024))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(contribSchema + `
+		DROP TABLE contrib_emission;
+		INSERT INTO contrib_items(kind,tag,status,created_at) VALUES
+		('mapping_add','x','staged',1),('mapping_add','y','sending',1),('mapping_add','z','failed',1);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkContribRemoval(path); err == nil {
+		t.Fatal("unclassified legacy rows should also protect the database from reset")
+	}
+	s, err := OpenContribStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if items, err := s.ClaimBacklog(); err != nil || len(items) != 0 {
+		t.Fatalf("migration made legacy rows replayable: %+v, %v", items, err)
+	}
+	items, err := s.Unsent()
+	if err != nil || len(items) != 3 {
+		t.Fatalf("legacy work lost: %+v, %v", items, err)
+	}
+	for _, it := range items {
+		if it.Status != "uncertain" {
+			t.Fatalf("migration left an actionable legacy state: %+v", it)
+		}
+	}
+}
 
 func TestContribAmbiguousIntentSurvivesProcessExit(t *testing.T) {
 	ctx := context.Background()
