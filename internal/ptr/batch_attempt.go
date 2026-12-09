@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS contrib_batch_attempts (
  state TEXT NOT NULL, item_id INTEGER, started_at INTEGER NOT NULL, diagnostic TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS contrib_batch_attempt_items ON contrib_batch_attempts(item_id) WHERE item_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS contrib_batch_attempt_hash ON contrib_batch_attempts(hash,state);
 CREATE TABLE IF NOT EXISTS contrib_repository_pacing (
  destination TEXT PRIMARY KEY, ready_at INTEGER NOT NULL
 );
@@ -32,7 +33,7 @@ type BatchMappingAttempt struct {
 
 const (
 	BatchUnknown  = "indeterminate"
-	BatchAccepted = "acknowledged"
+	BatchAccepted = OutcomeAcknowledged
 	BatchRejected = "rejected"
 	BatchPresent  = "present"
 )
@@ -188,7 +189,7 @@ func (s *ContribStore) ResolveBatchMapping(ctx context.Context, attemptID, state
 	}
 	switch state {
 	case BatchAccepted:
-		if _, err := completeContribution(tx, item); err != nil {
+		if _, err := completeContribution(tx, item, OutcomeAcknowledged); err != nil {
 			return err
 		}
 	case BatchRejected:

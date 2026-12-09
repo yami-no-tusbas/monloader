@@ -72,6 +72,18 @@ func TestBatchMappingIntentSurvivesRestartAndBlocksManualClaims(t *testing.T) {
 	if state, err := store.BatchMappingState(ctx, a.ID); err != nil || state != BatchAccepted {
 		t.Fatalf("accepted: %q, %v", state, err)
 	}
+	if history, err := store.LogPage(1, 0); err != nil || len(history) != 1 || history[0].Outcome != OutcomeAcknowledged {
+		t.Fatalf("an empty PTR receipt is not a proof of application: %+v, %v", history, err)
+	}
+	if _, err := store.db.Exec("UPDATE contrib_log SET committed_at=0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PruneLog(); err != nil {
+		t.Fatal(err)
+	}
+	if states, err := store.BulkAddStates(ctx, hash, time.Now().Unix()); err != nil || len(states) != 1 || states[0].State != "unknown" {
+		t.Fatalf("pruning removed the durable batch guard: %+v, %v", states, err)
+	}
 	if err := store.ResolveBatchMapping(ctx, a.ID, BatchRejected, "different result"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("changed an already observed result: %v", err)
 	}

@@ -17,8 +17,11 @@ func (s *ContribStore) BulkAddStates(ctx context.Context, hash []byte, covered i
 			WHEN committed_at > ? AND outcome = ? THEN 'sent'
 			ELSE 'unknown'
 		END
-		FROM contrib_log WHERE kind = ? AND hash = ?`,
-		ContribMappingAdd, hash, OutcomeNotTaken, OutcomeRescinded, covered, OutcomeApplied, ContribMappingAdd, hash)
+		FROM contrib_log WHERE kind = ? AND hash = ?
+		UNION ALL
+		SELECT spelling, 'unknown' FROM contrib_batch_attempts WHERE hash=? AND state=?`,
+		ContribMappingAdd, hash, OutcomeNotTaken, OutcomeRescinded, covered, OutcomeApplied, ContribMappingAdd, hash,
+		hash, BatchAccepted)
 	if err != nil {
 		return nil, err
 	}

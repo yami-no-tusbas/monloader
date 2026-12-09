@@ -12,6 +12,7 @@ import (
 	"github.com/monbooru/monloader/internal/gdl"
 	"github.com/monbooru/monloader/internal/mapping"
 	"github.com/monbooru/monloader/internal/outcome"
+	"github.com/monbooru/monloader/internal/ptr"
 	"github.com/monbooru/monloader/internal/shared/contract"
 )
 
@@ -91,4 +92,39 @@ func TestBulkVerifyPostReadsOnlyMetadata(t *testing.T) {
 			t.Fatal("missing cooldown")
 		}
 	}
+}
+
+func TestBulkMetadataCooldownSurvivesAPIReopen(t *testing.T) {
+	dir := t.TempDir()
+	mapper, err := mapping.New(config.NewProvider(config.Default()), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(runner bulkMetadataRunner) (*Handler, *ptr.ContribStore) {
+		t.Helper()
+		store, err := ptr.OpenContribStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &Handler{ptr: &stubPTR{contrib: store}, runner: runner, mapper: mapper}, store
+	}
+	verify := func(h *Handler) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.verifyBulkPost(rec, httptest.NewRequest(http.MethodPost, "/api/v1/ptr/contrib/verify-post",
+			strings.NewReader(`{"site":"danbooru","post_id":"1"}`)))
+		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("missing source cooldown: %d, %s", rec.Code, rec.Body.String())
+		}
+	}
+	h, store := open(bulkMetadataRunner{t: t, url: "https://danbooru.donmai.us/posts/1",
+		err: &outcome.CodedError{Code: outcome.ErrCodeRateLimited}})
+	verify(h)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Any metadata call now will fail the empty URL expectation.
+	h, store = open(bulkMetadataRunner{t: t})
+	defer store.Close()
+	verify(h)
 }

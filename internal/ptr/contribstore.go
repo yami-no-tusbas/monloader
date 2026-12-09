@@ -35,11 +35,12 @@ const (
 
 // Ledger outcomes; the empty string means pending.
 const (
-	OutcomeApplied   = "applied"
-	OutcomeApproved  = "approved"
-	OutcomeRemoved   = "removed"
-	OutcomeRescinded = "rescinded"
-	OutcomeNotTaken  = "not_taken"
+	OutcomeAcknowledged = "acknowledged"
+	OutcomeApplied      = "applied"
+	OutcomeApproved     = "approved"
+	OutcomeRemoved      = "removed"
+	OutcomeRescinded    = "rescinded"
+	OutcomeNotTaken     = "not_taken"
 )
 
 // A year plus the six days the activity panel's Sunday-aligned first
@@ -322,18 +323,17 @@ func (s *ContribStore) Complete(it ContribItem) (logID int64, err error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	logID, err = completeContribution(tx, it)
+	logID, err = completeContribution(tx, it, OutcomeApplied)
 	if err != nil {
 		return 0, err
 	}
 	return logID, tx.Commit()
 }
 
-func completeContribution(tx *sql.Tx, it ContribItem) (int64, error) {
+func completeContribution(tx *sql.Tx, it ContribItem, mappingOutcome string) (int64, error) {
 	outcome, outcomeAt := "", sql.Null[int64]{}
 	if it.Kind == ContribMappingAdd {
-		// The server answers before it filters; the outcome pass settles a dropped add.
-		outcome = OutcomeApplied
+		outcome = mappingOutcome
 		outcomeAt = sql.Null[int64]{V: time.Now().Unix(), Valid: true}
 	}
 	res, err := tx.Exec(
