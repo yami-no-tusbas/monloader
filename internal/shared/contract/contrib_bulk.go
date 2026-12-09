@@ -38,3 +38,21 @@ type PTRBatchTarget struct {
 	Repository string `json:"repository"`
 	Account    string `json:"account"`
 }
+
+type PTRBatchMappingRequest struct {
+	Operation  string         `json:"operation"`
+	Scope      string         `json:"scope"`
+	Target     PTRBatchTarget `json:"target"`
+	SHA256     string         `json:"sha256"`
+	MD5        string         `json:"md5"`
+	Spelling   string         `json:"spelling"`
+	Ideal      string         `json:"ideal"`
+	Site       string         `json:"site"`
+	PostID     string         `json:"post_id"`
+	VerifiedAt time.Time      `json:"verified_at"`
+}
+
+type PTRBatchMappingResponse struct {
+	State      string `json:"state"`
+	RetryAfter int64  `json:"retry_after,omitempty"`
+}

@@ -429,6 +429,39 @@ func (h *Handler) endpoints() []endpoint {
 			Handler: h.ptrContribPreview,
 		},
 		{
+			Method: "POST", Path: "/api/v1/ptr/contrib/batch-mapping",
+			Summary: "Send one confirmed PTR mapping addition", OperationID: "ptrBatchMapping",
+			Request: &reqBody{Required: []string{"operation", "scope", "target", "sha256", "md5", "spelling", "ideal", "site", "post_id", "verified_at"},
+				Props: []prop{{Name: "operation", Type: "string"}, {Name: "scope", Type: "string"},
+					{Name: "target", Type: "object", Props: []prop{{Name: "repository", Type: "string"}, {Name: "account", Type: "string"}}},
+					{Name: "sha256", Type: "string"}, {Name: "md5", Type: "string"}, {Name: "spelling", Type: "string"},
+					{Name: "ideal", Type: "string"}, {Name: "site", Type: "string"}, {Name: "post_id", Type: "string"},
+					{Name: "verified_at", Type: "string"}}},
+			Responses: []response{
+				{Status: "200", Description: "The observed mapping state", Props: []prop{
+					{Name: "state", Type: "string"}, {Name: "retry_after", Type: "integer"},
+				}},
+				{Status: "400", Description: "Invalid mapping or provenance", Ref: "Error"},
+				{Status: "409", Description: "PTR batch sender unavailable", Ref: "Error"},
+			},
+			Handler: h.ptrSendBatchMapping,
+		},
+		{
+			Method: "GET", Path: "/api/v1/ptr/contrib/batch-mapping/{operation}",
+			Summary: "Read the locally recorded outcome of a PTR batch operation", OperationID: "ptrRecordedBatchMapping",
+			Params: []param{
+				{Name: "operation", In: "path", Type: "string", Required: true},
+				{Name: "scope", In: "query", Type: "string", Required: true},
+				{Name: "repository", In: "query", Type: "string", Required: true},
+				{Name: "account", In: "query", Type: "string", Required: true},
+			},
+			Responses: []response{
+				{Status: "200", Description: "Locally recorded state", Props: []prop{{Name: "state", Type: "string"}}},
+				{Status: "404", Description: "No recorded outcome for this operation", Ref: "Error"},
+			},
+			Handler: h.ptrRecordedBatchMapping,
+		},
+		{
 			Method: "GET", Path: "/api/v1/ptr/contrib/batch-target",
 			Summary: "Identify the PTR repository and personal account", OperationID: "ptrBatchTarget",
 			Responses: []response{

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 )
 
 const (
@@ -102,6 +103,7 @@ type ServerError struct {
 	Status        int
 	Message       string
 	ExceptionType string
+	RetryAfter    time.Duration
 }
 
 func (e *ServerError) Error() string {

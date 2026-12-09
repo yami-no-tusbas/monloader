@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -55,6 +56,43 @@ func (c *client) doContrib(ctx context.Context, method, path string, q url.Value
 
 // ErrContribDestinationChanged is returned before any request is sent.
 var ErrContribDestinationChanged = errors.New("PTR destination changed before sending")
+
+func CertainContribRejection(err error) bool {
+	if errors.Is(err, ErrContribDestinationChanged) {
+		return true
+	}
+	var reply *ServerError
+	if !errors.As(err, &reply) {
+		return false
+	}
+	switch reply.Status {
+	case 400:
+		return reply.ExceptionType == "BadRequestException"
+	case 401:
+		return reply.ExceptionType == "MissingCredentialsException"
+	case 403:
+		return reply.ExceptionType == "InsufficientCredentialsException"
+	case 422:
+		return reply.ExceptionType == "UnprocessableEntity"
+	default:
+		return false
+	}
+}
+
+// ContributionCooldown never treats throttling as evidence of non-acceptance.
+func ContributionCooldown(err error) time.Duration {
+	var response *ServerError
+	if !errors.As(err, &response) {
+		return 0
+	}
+	if response.RetryAfter > 0 {
+		return response.RetryAfter
+	}
+	if response.Status == http.StatusTooManyRequests || response.Status == 509 {
+		return time.Minute
+	}
+	return 0
+}
 
 func (c *client) doContribTo(ctx context.Context, destination, method, path string, q url.Values, body io.Reader) ([]byte, error) {
 	identity := c.contribIdentity()
@@ -108,6 +146,13 @@ func (c *client) doContribAs(ctx context.Context, identity contribIdentity, meth
 	}
 	if resp.StatusCode != http.StatusOK {
 		serr := parseServerError(resp.StatusCode, raw)
+		if header := resp.Header.Get("Retry-After"); header != "" {
+			if seconds, err := strconv.ParseInt(header, 10, 32); err == nil && seconds > 0 {
+				serr.RetryAfter = time.Duration(seconds) * time.Second
+			} else if date, err := http.ParseTime(header); err == nil {
+				serr.RetryAfter = max(time.Until(date), 0)
+			}
+		}
 		if serr.Retryable() {
 			return nil, &retryable{err: serr}
 		}
@@ -165,11 +210,19 @@ func (c *client) PostUpdate(ctx context.Context, u *C2SUpdate) error {
 }
 
 func (c *client) postUpdateTo(ctx context.Context, destination string, u *C2SUpdate) error {
+	identity := c.contribIdentity()
+	if destination != "" && identity.address != destination {
+		return ErrContribDestinationChanged
+	}
+	return c.postUpdateAs(ctx, identity, u)
+}
+
+func (c *client) postUpdateAs(ctx context.Context, identity contribIdentity, u *C2SUpdate) error {
 	body, err := u.EncodePOSTBody()
 	if err != nil {
 		return err
 	}
-	receipt, err := c.doContribTo(ctx, destination, http.MethodPost, "/update", nil, bytes.NewReader(body))
+	receipt, err := c.doContribAs(ctx, identity, http.MethodPost, "/update", nil, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

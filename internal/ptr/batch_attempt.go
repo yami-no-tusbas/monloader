@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS contrib_batch_attempts (
  state TEXT NOT NULL, item_id INTEGER, started_at INTEGER NOT NULL, diagnostic TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS contrib_batch_attempt_items ON contrib_batch_attempts(item_id) WHERE item_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS contrib_repository_pacing (
+ destination TEXT PRIMARY KEY, ready_at INTEGER NOT NULL
+);
 `
 
 type BatchMappingAttempt struct {
@@ -29,14 +32,89 @@ type BatchMappingAttempt struct {
 
 const (
 	BatchUnknown  = "indeterminate"
-	BatchAccepted = "accepted"
+	BatchAccepted = "acknowledged"
 	BatchRejected = "rejected"
+	BatchPresent  = "present"
 )
 
 func (s *ContribStore) BatchMappingState(ctx context.Context, attemptID string) (string, error) {
 	var state string
 	err := s.db.QueryRowContext(ctx, "SELECT state FROM contrib_batch_attempts WHERE id=?", attemptID).Scan(&state)
 	return state, err
+}
+
+func (s *ContribStore) MatchBatchMapping(ctx context.Context, req contract.PTRBatchMappingRequest) (string, error) {
+	var state string
+	var match bool
+	err := s.db.QueryRowContext(ctx, `SELECT state,(scope=? AND destination=? AND account=? AND lower(hex(hash))=?
+		AND md5=? AND spelling=? AND ideal=? AND source=? AND post_id=?)
+		FROM contrib_batch_attempts WHERE id=?`, req.Scope, req.Target.Repository, req.Target.Account,
+		req.SHA256, req.MD5, req.Spelling, req.Ideal, req.Site, req.PostID, req.Operation).Scan(&state, &match)
+	if err == nil && !match {
+		return "", errors.New("operation does not identify the original confirmed mapping")
+	}
+	return state, err
+}
+
+func (s *ContribStore) RecordedBatchMapping(ctx context.Context, operation, scope string, target contract.PTRBatchTarget) (string, error) {
+	var state string
+	err := s.db.QueryRowContext(ctx, `SELECT state FROM contrib_batch_attempts WHERE id=? AND scope=? AND destination=? AND account=?`,
+		operation, scope, target.Repository, target.Account).Scan(&state)
+	return state, err
+}
+
+func (s *ContribStore) RecordBatchPresence(ctx context.Context, revision int64, req contract.PTRBatchMappingRequest) error {
+	hash, err := hex.DecodeString(req.SHA256)
+	if err != nil || len(hash) != 32 {
+		return errors.New("invalid mapping hash")
+	}
+	return s.withRevision(ctx, revision, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO contrib_batch_attempts
+			(id,scope,destination,account,hash,md5,spelling,ideal,source,post_id,verified_at,state,started_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, req.Operation, req.Scope, req.Target.Repository, req.Target.Account,
+			hash, req.MD5, req.Spelling, req.Ideal, req.Site, req.PostID, req.VerifiedAt.Unix(), BatchPresent, time.Now().Unix())
+		return err
+	})
+}
+
+// TakeContributionSlot is shared by manual and confirmed-batch senders.
+// The repository-wide limit also applies across accounts and restarts.
+func (s *ContribStore) TakeContributionSlot(ctx context.Context, destination string, interval time.Duration) (time.Duration, error) {
+	now := time.Now()
+	var taken int64
+	err := s.db.QueryRowContext(ctx, `INSERT INTO contrib_repository_pacing(destination,ready_at)
+		VALUES(?,?) ON CONFLICT(destination) DO UPDATE SET ready_at=excluded.ready_at
+		WHERE contrib_repository_pacing.ready_at<=? RETURNING ready_at`,
+		destination, now.Add(interval).UnixMilli(), now.UnixMilli()).Scan(&taken)
+	if err == nil {
+		return 0, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	var next int64
+	if err := s.db.QueryRowContext(ctx, "SELECT ready_at FROM contrib_repository_pacing WHERE destination=?", destination).Scan(&next); err != nil {
+		return 0, err
+	}
+	return max(time.Until(time.UnixMilli(next)), time.Millisecond), nil
+}
+
+func (s *ContribStore) PostponeContributionSlot(ctx context.Context, destination string, until time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO contrib_repository_pacing(destination,ready_at) VALUES(?,?)
+		ON CONFLICT(destination) DO UPDATE SET ready_at=max(ready_at,excluded.ready_at)`, destination, until.UnixMilli())
+	return err
+}
+
+func (s *ContribStore) ContributionDelay(ctx context.Context, scope string) (time.Duration, error) {
+	var ready int64
+	err := s.db.QueryRowContext(ctx, "SELECT ready_at FROM contrib_repository_pacing WHERE destination=?", scope).Scan(&ready)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return max(time.Until(time.UnixMilli(ready)), 0), nil
 }
 
 // BeginBatchMapping hands the mapping to the sender and persists its

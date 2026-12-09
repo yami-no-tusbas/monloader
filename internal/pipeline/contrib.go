@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -242,6 +241,10 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, "destination or PTR snapshot changed before sending")
 			break
 		}
+		if err := up.waitForContributionSlot(ctx, cfg.Address, sleep); err != nil {
+			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, "could not reserve a send slot: "+err.Error())
+			break
+		}
 		if err := up.prepareEmission(ctx, chunk.items, destination); err != nil {
 			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, "could not persist send intent: "+err.Error())
 			break
@@ -253,7 +256,14 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 		}
 		if perr := up.sender.PostUpdateTo(ctx, cfg.Address, chunk.update); perr != nil {
 			note := "remote acceptance is unknown; reconcile before retrying"
-			if explicitRejection(perr) {
+			if delay := ptr.ContributionCooldown(perr); delay > 0 {
+				cooldownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				if err := up.store.PostponeContributionSlot(cooldownCtx, cfg.Address, time.Now().Add(delay)); err != nil {
+					logx.Warnf("contrib: recording repository cooldown: %v", err)
+				}
+				cancel()
+			}
+			if ptr.CertainContribRejection(perr) {
 				note = perr.Error()
 				up.rejectChunk(chunk, note)
 			}
@@ -269,6 +279,22 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 		failed += up.commit(i, chunk, sent)
 	}
 	return sent, failed, nil
+}
+
+func (up *contribUpload) waitForContributionSlot(ctx context.Context, address string, interval time.Duration) error {
+	for {
+		wait, err := up.store.TakeContributionSlot(ctx, address, interval)
+		if err != nil || wait <= 0 {
+			return err
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
 }
 
 func (up *contribUpload) rejectChunk(chunk contribChunk, reason string) {
@@ -463,28 +489,6 @@ func packContribChunks(items []ptr.ContribItem) []contribChunk {
 	}
 	cut()
 	return chunks
-}
-
-func explicitRejection(err error) bool {
-	if errors.Is(err, ptr.ErrContribDestinationChanged) {
-		return true
-	}
-	var reply *ptr.ServerError
-	if !errors.As(err, &reply) {
-		return false
-	}
-	switch reply.Status {
-	case 400:
-		return reply.ExceptionType == "BadRequestException"
-	case 401:
-		return reply.ExceptionType == "MissingCredentialsException"
-	case 403:
-		return reply.ExceptionType == "InsufficientCredentialsException"
-	case 422:
-		return reply.ExceptionType == "UnprocessableEntity"
-	default:
-		return false
-	}
 }
 
 func contribSummary(sent map[string]int, droppedKnown, droppedFiltered, failed int) string {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 	"github.com/monbooru/monloader/internal/mapping"
 	"github.com/monbooru/monloader/internal/outcome"
 	"github.com/monbooru/monloader/internal/shared/contract"
+	"github.com/monbooru/monloader/internal/shared/logx"
 )
 
 var bulkPostID = regexp.MustCompile(`^[0-9]{1,32}$`)
@@ -56,7 +58,7 @@ func (h *Handler) verifyBulkPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	if h.bulkPostCoolingDown(w, req.Site) {
+	if h.bulkPostCoolingDown(w, r.Context(), req.Site) {
 		return
 	}
 	items, err := reader.FetchPostItems(r.Context(), url)
@@ -69,9 +71,19 @@ func (h *Handler) verifyBulkPost(w http.ResponseWriter, r *http.Request) {
 			if h.bulkCooldown == nil {
 				h.bulkCooldown = map[string]time.Time{}
 			}
-			h.bulkCooldown[req.Site] = time.Now().Add(time.Minute)
+			until := time.Now().Add(time.Minute)
+			h.bulkCooldown[req.Site] = until
 			h.bulkMu.Unlock()
-			h.bulkPostCoolingDown(w, req.Site)
+			if h.ptr != nil {
+				if store := h.ptr.Contrib(); store != nil {
+					persistCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+					if err := store.PostponeContributionSlot(persistCtx, "source:"+req.Site, until); err != nil {
+						logx.Warnf("PTR metadata: saving source cooldown: %v", err)
+					}
+					cancel()
+				}
+			}
+			h.bulkPostCoolingDown(w, r.Context(), req.Site)
 			return
 		}
 		contract.WriteError(w, 502, "post_unverified", "cannot read post metadata")
@@ -105,13 +117,23 @@ func (h *Handler) acquireBulkSite(ctx context.Context, site string) (func(), err
 	}
 }
 
-func (h *Handler) bulkPostCoolingDown(w http.ResponseWriter, site string) bool {
+func (h *Handler) bulkPostCoolingDown(w http.ResponseWriter, ctx context.Context, site string) bool {
 	h.bulkMu.Lock()
 	wait := time.Until(h.bulkCooldown[site])
 	if wait <= 0 {
 		delete(h.bulkCooldown, site)
 	}
 	h.bulkMu.Unlock()
+	if h.ptr != nil {
+		if store := h.ptr.Contrib(); store != nil {
+			durable, err := store.ContributionDelay(ctx, "source:"+site)
+			if err != nil {
+				contract.WriteError(w, 503, "post_unverified", "source cooldown unavailable")
+				return true
+			}
+			wait = max(wait, durable)
+		}
+	}
 	if wait <= 0 {
 		return false
 	}
@@ -202,4 +224,57 @@ func (h *Handler) ptrBatchTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	contract.WriteJSON(w, 200, target)
+}
+
+func (h *Handler) ptrSendBatchMapping(w http.ResponseWriter, r *http.Request) {
+	if !h.ptrReady(w) {
+		return
+	}
+	var req contract.PTRBatchMappingRequest
+	if !contract.DecodeJSON(w, r, &req, maxRequestBody) {
+		return
+	}
+	if !contrib.ValidHash(req.Scope) || !contrib.ValidHash(req.Operation) || !contrib.ValidHash(req.SHA256) ||
+		!config.IsHexHash(req.MD5, 32) || !contrib.ValidHash(req.Target.Account) ||
+		req.Spelling == "" || req.Ideal == "" || len(req.Spelling) > 1024 || len(req.Ideal) > 1024 ||
+		(req.Site != "danbooru" && req.Site != "gelbooru" && req.Site != "e621") ||
+		!bulkPostID.MatchString(req.PostID) || req.VerifiedAt.IsZero() {
+		contract.WriteError(w, 400, errInvalidRequest, "invalid confirmed mapping or provenance")
+		return
+	}
+	sender, ok := h.ptr.(contrib.BatchSender)
+	if !ok {
+		contract.WriteError(w, 409, errPTRUnavailable, "PTR batch sender unavailable")
+		return
+	}
+	out, err := contrib.SendBatchMapping(r.Context(), sender, req, time.Duration(h.cfg.Current().PTR.CommitSleep*float64(time.Second)))
+	if err != nil {
+		contract.WriteError(w, 409, errPTRUnavailable, "PTR batch mapping could not be processed")
+		return
+	}
+	contract.WriteJSON(w, 200, out)
+}
+
+func (h *Handler) ptrRecordedBatchMapping(w http.ResponseWriter, r *http.Request) {
+	store, ok := h.contribStore(w)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	operation, scope := r.PathValue("operation"), query.Get("scope")
+	target := contract.PTRBatchTarget{Repository: query.Get("repository"), Account: query.Get("account")}
+	if !contrib.ValidHash(operation) || !contrib.ValidHash(scope) || !contrib.ValidHash(target.Account) || target.Repository == "" {
+		contract.WriteError(w, 400, errInvalidRequest, "invalid confirmed mapping identity")
+		return
+	}
+	state, err := store.RecordedBatchMapping(r.Context(), operation, scope, target)
+	if errors.Is(err, sql.ErrNoRows) {
+		contract.WriteError(w, 404, errNotFound, "no recorded outcome for this operation")
+		return
+	}
+	if err != nil {
+		contract.WriteError(w, 409, errPTRUnavailable, "recorded outcome unavailable")
+		return
+	}
+	contract.WriteJSON(w, 200, contract.PTRBatchMappingResponse{State: state})
 }
