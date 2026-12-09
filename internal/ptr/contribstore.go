@@ -134,7 +134,7 @@ func initializeContribStore(db *sql.DB) error {
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='contrib_emission')`).Scan(&tracked); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(contribSchema + bulkReservationSchema); err != nil {
+	if _, err := tx.Exec(contribSchema + bulkReservationSchema + batchAttemptSchema); err != nil {
 		return err
 	}
 	var hasAttempt bool
@@ -322,6 +322,14 @@ func (s *ContribStore) Complete(it ContribItem) (logID int64, err error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	logID, err = completeContribution(tx, it)
+	if err != nil {
+		return 0, err
+	}
+	return logID, tx.Commit()
+}
+
+func completeContribution(tx *sql.Tx, it ContribItem) (int64, error) {
 	outcome, outcomeAt := "", sql.Null[int64]{}
 	if it.Kind == ContribMappingAdd {
 		// The server answers before it filters; the outcome pass settles a dropped add.
@@ -355,11 +363,7 @@ func (s *ContribStore) Complete(it ContribItem) (logID int64, err error) {
 	if _, err := tx.Exec(`DELETE FROM contrib_emission WHERE item_id = ?`, it.ID); err != nil {
 		return 0, err
 	}
-	logID, err = res.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-	return logID, tx.Commit()
+	return res.LastInsertId()
 }
 
 // Unsettled rows never age out: they guard against re-sending what the
