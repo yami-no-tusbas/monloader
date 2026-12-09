@@ -3796,6 +3796,125 @@
                 "summary": "Remove the pairing from the client's side"
             }
         },
+        "/ptr-batches/{scope}/operations/{operation}": {
+            "get": {
+                "operationId": "ptrBatchAuthorization",
+                "parameters": [
+                    {
+                        "description": "Confirmed batch digest",
+                        "in": "path",
+                        "name": "scope",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Mapping operation",
+                        "in": "path",
+                        "name": "operation",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "ideal": {
+                                            "type": "string"
+                                        },
+                                        "md5": {
+                                            "type": "string"
+                                        },
+                                        "operation": {
+                                            "type": "string"
+                                        },
+                                        "post_id": {
+                                            "type": "string"
+                                        },
+                                        "scope": {
+                                            "type": "string"
+                                        },
+                                        "sha256": {
+                                            "type": "string"
+                                        },
+                                        "site": {
+                                            "type": "string"
+                                        },
+                                        "spelling": {
+                                            "type": "string"
+                                        },
+                                        "target": {
+                                            "properties": {
+                                                "account": {
+                                                    "type": "string"
+                                                },
+                                                "repository": {
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "type": "object"
+                                        },
+                                        "verified_at": {
+                                            "format": "date-time",
+                                            "type": "string"
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        },
+                        "description": "Authorized mapping and verified provenance"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Invalid request: a non-numeric scope or a non-numeric operation"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Paired MonLoader token required"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "No active authorization"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Authorization unavailable"
+                    }
+                },
+                "summary": "Read the confirmed mapping for an active PTR batch dispatch"
+            }
+        },
         "/pair/request": {
             "post": {
                 "operationId": "pairRequest",

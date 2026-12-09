@@ -1038,6 +1038,7 @@ func TestOpenAPIContract(t *testing.T) {
 		"/", "/images", "/galleries", "/images/{id}", "/images/{id}/thumbnail",
 		"/images/{id}/enrich", "/images/{id}/fetch-status", "/images/{id}/file",
 		"/health", "/pair/request", "/pair/status", "/pair/remove", "/tags/resolve", "/categories",
+		"/ptr-batches/{scope}/operations/{operation}",
 	} {
 		if _, ok := spec.Paths[p]; !ok {
 			t.Errorf("openapi path %q missing", p)

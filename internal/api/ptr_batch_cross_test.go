@@ -2,6 +2,10 @@ package api
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,13 +13,55 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monbooru/monloader/internal/config"
+	"github.com/monbooru/monloader/internal/monbooru"
 	"github.com/monbooru/monloader/internal/ptr"
 	"github.com/monbooru/monloader/internal/shared/contract"
 )
 
 type p3CrossPTR struct {
 	*stubPTR
-	posts atomic.Int64
+	posts    atomic.Int64
+	prepared atomic.Int64
+}
+
+// crossBatchPeer connects the real client to the other app's loopback server.
+// Read the address at request time so either fixture can start first.
+func crossBatchPeer(t *testing.T, dir string, cfg *config.Config) *monbooru.Client {
+	t.Helper()
+	transport := &http.Client{Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := os.ReadFile(filepath.Join(dir, "callback-url"))
+		if err != nil {
+			w.WriteHeader(503)
+			return
+		}
+		u, err := url.Parse(string(raw))
+		if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" ||
+			u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			t.Error("invalid loopback callback fixture address")
+			w.WriteHeader(503)
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, u.String()+r.URL.RequestURI(), nil)
+		if err != nil {
+			w.WriteHeader(503)
+			return
+		}
+		req.Header.Set("Authorization", r.Header.Get("Authorization"))
+		resp, err := transport.Do(req)
+		if err != nil {
+			w.WriteHeader(503)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	t.Cleanup(proxy.Close)
+	cfg.Monbooru.APIURL, cfg.Monbooru.APIToken = proxy.URL, "cross-callback"
+	return monbooru.New(config.NewProvider(cfg))
 }
 
 func (p *p3CrossPTR) PTRBatchTarget(context.Context) (contract.PTRBatchTarget, error) {
@@ -23,6 +69,7 @@ func (p *p3CrossPTR) PTRBatchTarget(context.Context) (contract.PTRBatchTarget, e
 }
 
 func (p *p3CrossPTR) PrepareBatchSender(context.Context, contract.PTRBatchTarget) (*ptr.TagFilter, func(context.Context, *ptr.C2SUpdate) error, error) {
+	p.prepared.Add(1)
 	return nil, func(_ context.Context, _ *ptr.C2SUpdate) error {
 		p.posts.Add(1)
 		return nil
@@ -43,7 +90,8 @@ func TestP3CrossAppPeer(t *testing.T) {
 	defer store.Close()
 	peer := &p3CrossPTR{stubPTR: &stubPTR{enabled: true, hasKey: true, contrib: store,
 		status: ptr.Status{Enabled: true, State: ptr.StateReady}, idealTags: map[string]string{"red hair": "red hair"}}}
-	server, _ := serveProc(t, testCfg("sim"), peer, fakeProc{})
+	cfg := testCfg("sim")
+	server, _ := serveFull(t, cfg, peer, fakeProc{}, crossBatchPeer(t, control, cfg))
 	if err := os.WriteFile(filepath.Join(control, "url"), []byte(server.URL), 0600); err != nil {
 		t.Fatal(err)
 	}
