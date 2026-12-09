@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,7 +136,7 @@ func TestCanonicalReservationCoordinatesConcurrentAndManualAdds(t *testing.T) {
 	defer store.Close()
 	svc := bulkTestService{store: store, ideals: map[string]string{"01boy": "01boy", "1boy": "01boy"}}
 	hash := strings.Repeat("a", 64)
-	results := make(chan string, 8)
+	results := make(chan func() error, 8)
 	errorsOut := make(chan error, 8)
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -143,10 +144,10 @@ func TestCanonicalReservationCoordinatesConcurrentAndManualAdds(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			owner := strconv.Itoa(i)
-			if _, err := ReserveBulkAdd(ctx, svc, hash, "01boy", owner); err != nil {
+			if release, err := ReserveBulkAdd(ctx, svc, hash, "01boy", owner); err != nil {
 				errorsOut <- err
 			} else {
-				results <- owner
+				results <- release
 			}
 		}()
 	}
@@ -154,13 +155,13 @@ func TestCanonicalReservationCoordinatesConcurrentAndManualAdds(t *testing.T) {
 	if len(results) != 1 || len(errorsOut) != 7 {
 		t.Fatalf("reservations: %d, rejected: %d", len(results), len(errorsOut))
 	}
-	owner := <-results
+	release := <-results
 	item := contract.ContribItem{Kind: contract.ContribMappingAdd, Tag: "1boy", SHA256: hash}
 	out, ids := StageAll(svc, store, []contract.ContribItem{item}, "manual")
 	if len(ids) != 0 || len(out) != 1 || out[0].Result != contract.ContribDuplicate {
 		t.Fatalf("manual alias bypassed reservation: %+v %v", out, ids)
 	}
-	if err := store.ReleaseMapping(ctx, bytes.Repeat([]byte{0xaa}, 32), "01boy", owner); err != nil {
+	if err := release(); err != nil {
 		t.Fatal(err)
 	}
 	_, ids = StageAll(svc, store, []contract.ContribItem{item}, "manual")
@@ -169,5 +170,79 @@ func TestCanonicalReservationCoordinatesConcurrentAndManualAdds(t *testing.T) {
 	}
 	if _, err := ReserveBulkAdd(ctx, svc, hash, "01boy", "automatic"); err == nil {
 		t.Fatal("reserved an alias already staged manually")
+	}
+}
+
+func TestManualStagingRacesCanonicalReservation(t *testing.T) {
+	ctx := context.Background()
+	store, err := ptr.OpenContribStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := bulkTestService{store: store, ideals: map[string]string{"01boy": "01boy", "1boy": "01boy"}}
+	for i := range 8 {
+		hash := fmt.Sprintf("%064x", i+1)
+		start := make(chan struct{})
+		auto := make(chan error, 1)
+		manual := make(chan []int64, 1)
+		go func() {
+			<-start
+			_, err := ReserveBulkAdd(ctx, svc, hash, "01boy", "bulk")
+			auto <- err
+		}()
+		go func() {
+			<-start
+			_, ids := StageAll(svc, store, []contract.ContribItem{{Kind: contract.ContribMappingAdd, Tag: "1boy", SHA256: hash}}, "manual")
+			manual <- ids
+		}()
+		close(start)
+		autoErr, manualIDs := <-auto, <-manual
+		if (autoErr == nil) == (len(manualIDs) == 1) {
+			t.Fatalf("one path must win for %s: reservation error %v, manual ids %v", hash, autoErr, manualIDs)
+		}
+	}
+}
+
+func TestCanonicalReservationReleasesAfterCancellation(t *testing.T) {
+	store, err := ptr.OpenContribStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := bulkTestService{store: store, ideals: map[string]string{"01boy": "01boy"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sha := strings.Repeat("a", 64)
+	first, err := ReserveBulkAdd(ctx, svc, sha, "01boy", "same-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		holds, err := store.Reservations(context.Background(), bytes.Repeat([]byte{0xaa}, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(holds) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("reservation was not released on cancellation")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	second, err := ReserveBulkAdd(context.Background(), svc, sha, "01boy", "same-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second()
+	if err := first(); err != nil {
+		t.Fatal(err)
+	}
+	holds, err := store.Reservations(context.Background(), bytes.Repeat([]byte{0xaa}, 32))
+	if err != nil || len(holds) != 1 {
+		t.Fatalf("stale release changed the successor's reservation: %v, %v", holds, err)
 	}
 }

@@ -2,9 +2,11 @@ package contrib
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/monbooru/monloader/internal/ptr"
@@ -113,53 +115,67 @@ func bulkBlocked(states []ptr.BulkAddState, resolve func(string) (string, bool, 
 }
 
 // ReserveBulkAdd revalidates a candidate and acquires a short canonical
-// reservation in the native contribution store. It queues and sends nothing.
-func ReserveBulkAdd(ctx context.Context, svc Service, sha, tag, owner string) (string, error) {
+// reservation in the native contribution store. The release function must be
+// called when the attempt finishes. Cancellation also releases the reservation.
+func ReserveBulkAdd(ctx context.Context, svc Service, sha, tag, owner string) (release func() error, err error) {
 	store := svc.Contrib()
 	if store == nil {
-		return "", fmt.Errorf("contribution register unavailable")
+		return nil, fmt.Errorf("contribution register unavailable")
 	}
 	hash, err := hex.DecodeString(sha)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	owner += ":" + rand.Text()
 	for range 8 {
 		revision, err := store.Revision(ctx)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		start := svc.Status()
 		out, err := BulkPreview(ctx, svc, contract.BulkContribPreviewRequest{SHA256: sha, Tags: []string{tag}})
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		verdict := out.Mappings[0]
 		if verdict.State != "candidate" {
-			return "", fmt.Errorf("mapping is %s", verdict.State)
+			return nil, fmt.Errorf("mapping is %s", verdict.State)
 		}
 		holds, err := store.Reservations(ctx, hash)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if err := checkReservations(svc, verdict.PTR, holds); err != nil {
-			return "", err
+			return nil, err
 		}
 		err = store.ReserveMapping(ctx, revision, hash, verdict.Ideal, verdict.PTR, owner, time.Now().Add(2*time.Minute))
 		if errors.Is(err, ptr.ErrContribRevision) {
 			continue
 		}
 		if err != nil {
-			return "", err
+			return nil, err
+		}
+		release := sync.OnceValue(func() error {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return store.ReleaseMapping(cleanup, hash, verdict.Ideal, owner)
+		})
+		stopRelease := context.AfterFunc(ctx, func() { _ = release() })
+		finish := func() error {
+			stopRelease()
+			return release()
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, errors.Join(err, finish())
 		}
 		end := svc.Status()
 		if !svc.CaughtUp() || svc.Provisional() || svc.Contrib() != store || start.CoveredThrough != end.CoveredThrough ||
 			start.Progress.UpdateIndex != end.Progress.UpdateIndex || start.Progress.LastAppliedAt != end.Progress.LastAppliedAt {
-			_ = store.ReleaseMapping(context.WithoutCancel(ctx), hash, verdict.Ideal, owner)
-			return "", fmt.Errorf("snapshot changed during mapping reservation")
+			return nil, errors.Join(fmt.Errorf("snapshot changed during mapping reservation"), finish())
 		}
-		return verdict.Ideal, nil
+		return finish, nil
 	}
-	return "", ptr.ErrContribRevision
+	return nil, ptr.ErrContribRevision
 }
 
 func checkReservations(svc Service, spelling string, holds []ptr.MappingReservation) error {
