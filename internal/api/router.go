@@ -56,6 +56,7 @@ type Handler struct {
 	host         Host
 	bulkMu       sync.Mutex
 	bulkCooldown map[string]time.Time
+	bulkSiteGate map[string]chan struct{}
 }
 
 func New(q *queue.Queue, runner gdl.Runner, mapper *mapping.Mapper, cfg *config.Provider, catalog *gdl.Catalog, version string, siteState *sitestate.Tracker, ptrSvc PTRService, host Host) *Handler {

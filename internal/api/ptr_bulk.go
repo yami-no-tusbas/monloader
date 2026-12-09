@@ -51,6 +51,11 @@ func (h *Handler) verifyBulkPost(w http.ResponseWriter, r *http.Request) {
 		contract.WriteError(w, 503, "post_unverified", "metadata reader unavailable")
 		return
 	}
+	release, err := h.acquireBulkSite(r.Context(), req.Site)
+	if err != nil {
+		return
+	}
+	defer release()
 	if h.bulkPostCoolingDown(w, req.Site) {
 		return
 	}
@@ -79,6 +84,25 @@ func (h *Handler) verifyBulkPost(w http.ResponseWriter, r *http.Request) {
 	}
 	verified.VerifiedAt = time.Now().UTC()
 	contract.WriteJSON(w, 200, verified)
+}
+
+func (h *Handler) acquireBulkSite(ctx context.Context, site string) (func(), error) {
+	h.bulkMu.Lock()
+	if h.bulkSiteGate == nil {
+		h.bulkSiteGate = map[string]chan struct{}{}
+	}
+	gate := h.bulkSiteGate[site]
+	if gate == nil {
+		gate = make(chan struct{}, 1)
+		h.bulkSiteGate[site] = gate
+	}
+	h.bulkMu.Unlock()
+	select {
+	case gate <- struct{}{}:
+		return func() { <-gate }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (h *Handler) bulkPostCoolingDown(w http.ResponseWriter, site string) bool {

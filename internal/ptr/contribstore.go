@@ -105,7 +105,7 @@ func OpenContribStore(dataPath string) (*ContribStore, error) {
 		return nil, fmt.Errorf("opening contrib store: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(contribSchema); err != nil {
+	if _, err := db.Exec(contribSchema + bulkReservationSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("creating contrib schema: %w", err)
 	}
@@ -135,6 +135,9 @@ func removeContribStore(dataPath string) error {
 	return nil
 }
 
+const insertContribItem = `INSERT OR IGNORE INTO contrib_items (kind, tag, tag2, hash, reason, origin, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`
+
 // Stage stores a pair's absent hash as an empty blob, not NULL: SQLite
 // treats NULLs as distinct in a UNIQUE index.
 func (s *ContribStore) Stage(it ContribItem) (id int64, duplicate bool, err error) {
@@ -143,8 +146,7 @@ func (s *ContribStore) Stage(it ContribItem) (id int64, duplicate bool, err erro
 		hash = []byte{}
 	}
 	res, err := s.db.Exec(
-		`INSERT OR IGNORE INTO contrib_items (kind, tag, tag2, hash, reason, origin, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		insertContribItem,
 		it.Kind, it.Tag, it.Tag2, hash, it.Reason, it.Origin, time.Now().Unix(),
 	)
 	if err != nil {

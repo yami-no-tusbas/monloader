@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,12 +22,13 @@ type bulkTestService struct {
 	status    ptr.Status
 }
 
-func (s bulkTestService) RawTagsForHash(string) ([]string, error) { return nil, nil }
-func (s bulkTestService) CaughtUp() bool                          { return true }
-func (s bulkTestService) Provisional() bool                       { return false }
-func (s bulkTestService) Contrib() *ptr.ContribStore              { return s.store }
-func (s bulkTestService) Status() ptr.Status                      { return s.status }
-func (s bulkTestService) TagFilterCached() *ptr.TagFilter         { return nil }
+func (s bulkTestService) HashHasIdeal(string, string) (bool, error) { return false, nil }
+func (s bulkTestService) RawTagsForHash(string) ([]string, error)   { return nil, nil }
+func (s bulkTestService) CaughtUp() bool                            { return true }
+func (s bulkTestService) Provisional() bool                         { return false }
+func (s bulkTestService) Contrib() *ptr.ContribStore                { return s.store }
+func (s bulkTestService) Status() ptr.Status                        { return s.status }
+func (s bulkTestService) TagFilterCached() *ptr.TagFilter           { return nil }
 func (s bulkTestService) IdealTag(raw string) (string, bool, error) {
 	ideal, ok := s.ideals[raw]
 	return ideal, ok, nil
@@ -120,5 +123,51 @@ func TestBulkPreviewRefusesChangedPTRSnapshot(t *testing.T) {
 	out, err := BulkPreview(context.Background(), svc, req)
 	if err == nil || len(out.Mappings) != 0 {
 		t.Fatalf("accepted an unstable snapshot: %+v, %v", out, err)
+	}
+}
+
+func TestCanonicalReservationCoordinatesConcurrentAndManualAdds(t *testing.T) {
+	ctx := context.Background()
+	store, err := ptr.OpenContribStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := bulkTestService{store: store, ideals: map[string]string{"01boy": "01boy", "1boy": "01boy"}}
+	hash := strings.Repeat("a", 64)
+	results := make(chan string, 8)
+	errorsOut := make(chan error, 8)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			owner := strconv.Itoa(i)
+			if _, err := ReserveBulkAdd(ctx, svc, hash, "01boy", owner); err != nil {
+				errorsOut <- err
+			} else {
+				results <- owner
+			}
+		}()
+	}
+	wg.Wait()
+	if len(results) != 1 || len(errorsOut) != 7 {
+		t.Fatalf("reservations: %d, rejected: %d", len(results), len(errorsOut))
+	}
+	owner := <-results
+	item := contract.ContribItem{Kind: contract.ContribMappingAdd, Tag: "1boy", SHA256: hash}
+	out, ids := StageAll(svc, store, []contract.ContribItem{item}, "manual")
+	if len(ids) != 0 || len(out) != 1 || out[0].Result != contract.ContribDuplicate {
+		t.Fatalf("manual alias bypassed reservation: %+v %v", out, ids)
+	}
+	if err := store.ReleaseMapping(ctx, bytes.Repeat([]byte{0xaa}, 32), "01boy", owner); err != nil {
+		t.Fatal(err)
+	}
+	_, ids = StageAll(svc, store, []contract.ContribItem{item}, "manual")
+	if len(ids) != 1 {
+		t.Fatalf("manual blocked after release: %v", ids)
+	}
+	if _, err := ReserveBulkAdd(ctx, svc, hash, "01boy", "automatic"); err == nil {
+		t.Fatal("reserved an alias already staged manually")
 	}
 }

@@ -3,7 +3,9 @@ package contrib
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/monbooru/monloader/internal/ptr"
 	"github.com/monbooru/monloader/internal/shared/contract"
@@ -37,6 +39,21 @@ func BulkPreview(ctx context.Context, svc Service, req contract.BulkContribPrevi
 		return contract.BulkContribPreviewResponse{}, err
 	}
 
+	holds, err := store.Reservations(ctx, hash)
+	if err != nil {
+		return contract.BulkContribPreviewResponse{}, err
+	}
+	for _, hold := range holds {
+		ideal, known, err := resolve(hold.Spelling)
+		if err != nil || !known {
+			return contract.BulkContribPreviewResponse{}, fmt.Errorf("cannot canonicalize active PTR reservation")
+		}
+		for _, key := range []string{ideal, hold.Ideal} {
+			if blocked[key] == "" {
+				blocked[key] = "unknown"
+			}
+		}
+	}
 	p, err := newPreview(svc, req.SHA256, req.Tags)
 	if err != nil {
 		return contract.BulkContribPreviewResponse{}, err
@@ -93,4 +110,80 @@ func bulkBlocked(states []ptr.BulkAddState, resolve func(string) (string, bool, 
 		}
 	}
 	return blocked, nil
+}
+
+// ReserveBulkAdd revalidates a candidate and acquires a short canonical
+// reservation in the native contribution store. It queues and sends nothing.
+func ReserveBulkAdd(ctx context.Context, svc Service, sha, tag, owner string) (string, error) {
+	store := svc.Contrib()
+	if store == nil {
+		return "", fmt.Errorf("contribution register unavailable")
+	}
+	hash, err := hex.DecodeString(sha)
+	if err != nil {
+		return "", err
+	}
+	for range 8 {
+		revision, err := store.Revision(ctx)
+		if err != nil {
+			return "", err
+		}
+		start := svc.Status()
+		out, err := BulkPreview(ctx, svc, contract.BulkContribPreviewRequest{SHA256: sha, Tags: []string{tag}})
+		if err != nil {
+			return "", err
+		}
+		verdict := out.Mappings[0]
+		if verdict.State != "candidate" {
+			return "", fmt.Errorf("mapping is %s", verdict.State)
+		}
+		holds, err := store.Reservations(ctx, hash)
+		if err != nil {
+			return "", err
+		}
+		if err := checkReservations(svc, verdict.PTR, holds); err != nil {
+			return "", err
+		}
+		err = store.ReserveMapping(ctx, revision, hash, verdict.Ideal, verdict.PTR, owner, time.Now().Add(2*time.Minute))
+		if errors.Is(err, ptr.ErrContribRevision) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		end := svc.Status()
+		if !svc.CaughtUp() || svc.Provisional() || svc.Contrib() != store || start.CoveredThrough != end.CoveredThrough ||
+			start.Progress.UpdateIndex != end.Progress.UpdateIndex || start.Progress.LastAppliedAt != end.Progress.LastAppliedAt {
+			_ = store.ReleaseMapping(context.WithoutCancel(ctx), hash, verdict.Ideal, owner)
+			return "", fmt.Errorf("snapshot changed during mapping reservation")
+		}
+		return verdict.Ideal, nil
+	}
+	return "", ptr.ErrContribRevision
+}
+
+func checkReservations(svc Service, spelling string, holds []ptr.MappingReservation) error {
+	if len(holds) == 0 {
+		return nil
+	}
+	ideal, known, err := svc.IdealTag(spelling)
+	if err != nil {
+		return err
+	}
+	for _, hold := range holds {
+		if hold.Spelling == spelling || (known && hold.Ideal == ideal) {
+			return ptr.ErrContribReserved
+		}
+		current, ok, err := svc.IdealTag(hold.Spelling)
+		if err != nil {
+			return err
+		}
+		if !ok || !known {
+			return fmt.Errorf("canonical reservation state is indeterminate")
+		}
+		if current == ideal {
+			return ptr.ErrContribReserved
+		}
+	}
+	return nil
 }

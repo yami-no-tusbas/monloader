@@ -466,7 +466,19 @@ func (s *stager) fail(result, note string) (contract.ContribResult, int64) {
 func (s *stager) stage(it ptr.ContribItem) (contract.ContribResult, int64) {
 	it.Origin = s.origin
 	it.Reason = s.reason
-	id, dup, err := s.store.Stage(it)
+	var id int64
+	var dup bool
+	var err error
+	if it.Kind == ptr.ContribMappingAdd {
+		id, dup, err = s.store.StageGuarded(context.Background(), it, func(holds []ptr.MappingReservation) error {
+			return checkReservations(s.svc, it.Tag, holds)
+		})
+		if errors.Is(err, ptr.ErrContribReserved) {
+			return s.fail(contract.ContribDuplicate, err.Error())
+		}
+	} else {
+		id, dup, err = s.store.Stage(it)
+	}
 	if err != nil {
 		return s.fail(contract.ContribIneligible, "staging failed: "+err.Error())
 	}
