@@ -27,6 +27,9 @@ func SendBatchMapping(ctx context.Context, svc BatchSender, req contract.PTRBatc
 	if store == nil {
 		return result("excluded"), nil
 	}
+	if err := store.CheckBatchAuthorization(ctx, req); err != nil {
+		return result("excluded"), err
+	}
 	state, err := store.MatchBatchMapping(ctx, req)
 	if err == nil {
 		return result(state), nil

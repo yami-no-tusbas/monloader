@@ -431,6 +431,7 @@ func (h *Handler) endpoints() []endpoint {
 		{
 			Method: "POST", Path: "/api/v1/ptr/contrib/batch-mapping",
 			Summary: "Send one confirmed PTR mapping addition", OperationID: "ptrBatchMapping",
+			Description: "MonLoader checks the active authorization with the paired MonBooru instance before any PTR request.",
 			Request: &reqBody{Required: []string{"operation", "scope", "target", "sha256", "md5", "spelling", "ideal", "site", "post_id", "verified_at"},
 				Props: []prop{{Name: "operation", Type: "string"}, {Name: "scope", Type: "string"},
 					{Name: "target", Type: "object", Props: []prop{{Name: "repository", Type: "string"}, {Name: "account", Type: "string"}}},
@@ -442,6 +443,8 @@ func (h *Handler) endpoints() []endpoint {
 					{Name: "state", Type: "string"}, {Name: "retry_after", Type: "integer"},
 				}},
 				{Status: "400", Description: "Invalid mapping or provenance", Ref: "Error"},
+				{Status: "403", Description: "The mapping is outside its active confirmed authorization", Ref: "Error"},
+				{Status: "503", Description: "The authorization service is unavailable", Ref: "Error"},
 				{Status: "409", Description: "PTR batch sender unavailable", Ref: "Error"},
 			},
 			Handler: h.ptrSendBatchMapping,

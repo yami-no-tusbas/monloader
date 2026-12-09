@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS contrib_batch_attempts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS contrib_batch_attempt_items ON contrib_batch_attempts(item_id) WHERE item_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS contrib_batch_attempt_hash ON contrib_batch_attempts(hash,state);
+CREATE TABLE IF NOT EXISTS contrib_batch_authorizations (
+ operation TEXT PRIMARY KEY, scope TEXT NOT NULL, mapping TEXT NOT NULL, authorized_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS contrib_repository_pacing (
  destination TEXT PRIMARY KEY, ready_at INTEGER NOT NULL
 );

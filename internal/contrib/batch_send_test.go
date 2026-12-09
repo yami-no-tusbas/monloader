@@ -46,6 +46,9 @@ func TestBatchSendDistinguishesReceiptRefusalPresenceAndLostReply(t *testing.T) 
 			req := contract.PTRBatchMappingRequest{Operation: "attempt", Scope: "confirmed scope", SHA256: strings.Repeat("a", 64),
 				MD5: strings.Repeat("b", 32), Spelling: "red hair", Ideal: "red hair", VerifiedAt: time.Now(),
 				Site: "danbooru", PostID: "123", Target: contract.PTRBatchTarget{Repository: "https://fixture.invalid", Account: "a"}}
+			if err := store.RecordBatchAuthorization(ctx, req, req); err != nil {
+				t.Fatal(err)
+			}
 			var posts int
 			sender := testBatchSender{bulkTestService: bulkTestService{store: store, ideals: map[string]string{req.Spelling: req.Ideal},
 				displayed: map[string]bool{req.Spelling: tc.want == "present"}}}
