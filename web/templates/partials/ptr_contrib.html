@@ -28,7 +28,7 @@
         <td class="stack-head">{{.Kind}}</td>
         <td class="queue-url" data-label="Item">{{if .Link}}<a href="{{.Link}}" target="_blank" rel="noopener">{{.Label}}</a>{{else}}{{.Label}}{{end}}</td>
         <td data-label="Origin">{{.Origin}}</td>
-        <td data-label="Status">{{if .Uncertain}}<span class="o-failed" title="{{.Error}}">Awaiting reconciliation</span>{{else if .Error}}<span class="o-failed" title="{{.Error}}">failed</span>{{end}}</td>
+        <td data-label="Status">{{if .Uncertain}}<span class="o-failed" title="Remote acceptance could not be verified. Reconcile before retrying.">Awaiting reconciliation</span>{{if .Error}} <span title="{{.Error}}">Diagnostic</span>{{end}}{{else if .Error}}<span class="o-failed" title="{{.Error}}">failed</span>{{end}}</td>
         <td>{{if not .Uncertain}}<button hx-post="/ptr/contrib/{{.ID}}/rescind" hx-target="#ptr-contrib" hx-swap="innerHTML"
                     title="Delete: nothing was accepted">x</button>{{end}}</td>
       </tr>

@@ -7,20 +7,42 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 )
 
 func TestContribLegacyQueueIsNotReplayedOnUpgrade(t *testing.T) {
 	path := t.TempDir()
+	hash := bytes.Repeat([]byte{42}, 32)
+	diagnostic := "  refus détaillé\r\nAccusé introuvable : \"contrôle\"\n "
+	want := []ContribItem{
+		{ID: 1, Kind: ContribMappingAdd, Tag: "x", Hash: hash, Origin: "manual", Status: "uncertain", CreatedAt: 1},
+		{ID: 2, Kind: ContribMappingAdd, Tag: "y", Hash: hash, Origin: "manual", Status: "uncertain", CreatedAt: 2},
+		{ID: 3, Kind: ContribMappingAdd, Tag: "z", Hash: hash, Reason: "operator note", Origin: "manual",
+			Status: "uncertain", Error: diagnostic, CreatedAt: 3},
+	}
+	legacyStatuses := []string{"staged", "sending", "failed"}
+	committedAt := time.Now().Unix()
+	history := ContribLogRow{ID: 7, Kind: ContribMappingAdd, Tag: "earlier", Hash: hash,
+		Reason: "previously acknowledged", CommittedAt: committedAt, Outcome: OutcomeApplied, OutcomeAt: committedAt}
 	db, err := sql.Open("sqlite", dsn(filepath.Join(path, contribFile), 1024))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(contribSchema + `
-		DROP TABLE contrib_emission;
-		INSERT INTO contrib_items(kind,tag,status,created_at) VALUES
-		('mapping_add','x','staged',1),('mapping_add','y','sending',1),('mapping_add','z','failed',1);
-	`); err != nil {
+	if _, err := db.Exec(contribSchema + "DROP TABLE contrib_emission"); err != nil {
+		t.Fatal(err)
+	}
+	for i, item := range want {
+		if _, err := db.Exec(`INSERT INTO contrib_items(id,kind,tag,hash,reason,origin,status,error,created_at)
+			VALUES (?,?,?,?,?,?,?,?,?)`, item.ID, item.Kind, item.Tag, item.Hash, item.Reason,
+			item.Origin, legacyStatuses[i], item.Error, item.CreatedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO contrib_log(id,kind,tag,hash,reason,committed_at,outcome,outcome_at)
+		VALUES (?,?,?,?,?,?,?,?)`, history.ID, history.Kind, history.Tag, history.Hash,
+		history.Reason, history.CommittedAt, history.Outcome, history.OutcomeAt); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -29,22 +51,46 @@ func TestContribLegacyQueueIsNotReplayedOnUpgrade(t *testing.T) {
 	if err := checkContribRemoval(path); err == nil {
 		t.Fatal("unclassified legacy rows should also protect the database from reset")
 	}
-	s, err := OpenContribStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if items, err := s.ClaimBacklog(); err != nil || len(items) != 0 {
-		t.Fatalf("migration made legacy rows replayable: %+v, %v", items, err)
-	}
-	items, err := s.Unsent()
-	if err != nil || len(items) != 3 {
-		t.Fatalf("legacy work lost: %+v, %v", items, err)
-	}
-	for _, it := range items {
-		if it.Status != "uncertain" {
-			t.Fatalf("migration left an actionable legacy state: %+v", it)
-		}
+	for _, phase := range []string{"migration", "restart and retry", "reopen after cancel"} {
+		t.Run(phase, func(t *testing.T) {
+			s, err := OpenContribStore(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if phase == "restart and retry" {
+				if err := s.FailItem(3, "the enclosing job was canceled"); err != nil {
+					t.Fatal(err)
+				}
+				if removed, err := s.Rescind(3); err != nil || removed {
+					t.Fatalf("rescinded an unresolved legacy item: %v, %v", removed, err)
+				}
+				if removed, err := s.RescindAll(); err != nil || removed != 0 {
+					t.Fatalf("removed unresolved legacy items: %d, %v", removed, err)
+				}
+			}
+			if items, err := s.ClaimIDs([]int64{1, 2, 3}); err != nil || len(items) != 0 {
+				t.Fatalf("targeted retry claimed a legacy item: %+v, %v", items, err)
+			}
+			if items, err := s.ClaimBacklog(); err != nil || len(items) != 0 {
+				t.Fatalf("backlog retry claimed a legacy item: %+v, %v", items, err)
+			}
+			items, err := s.Unsent()
+			if err != nil || !reflect.DeepEqual(items, want) {
+				t.Fatalf("legacy contributions changed: got %+v, want %+v, err %v", items, want, err)
+			}
+			entry, err := s.LogRow(history.ID)
+			if err != nil || !reflect.DeepEqual(entry, &history) {
+				t.Fatalf("legacy history changed: got %+v, want %+v, err %v", entry, history, err)
+			}
+			for i, item := range want {
+				var previousStatus string
+				err := s.db.QueryRow("SELECT legacy_status FROM contrib_emission WHERE item_id=?", item.ID).Scan(&previousStatus)
+				if err != nil || previousStatus != legacyStatuses[i] {
+					t.Fatalf("legacy state of item %d: %q, %v", item.ID, previousStatus, err)
+				}
+			}
+		})
 	}
 }
 

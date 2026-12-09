@@ -705,6 +705,35 @@ func TestPTRContribCardStates(t *testing.T) {
 			t.Errorf("history card missing %q: %q", want, truncate(body))
 		}
 	}
+
+	ctx := context.Background()
+	uncertainID, _, err := store.Stage(ptr.ContribItem{Kind: ptr.ContribSibling, Tag: "c", Tag2: "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err = store.ClaimIDs([]int64{uncertainID})
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim = %+v, %v", claimed, err)
+	}
+	revision, err := store.Revision(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BeginEmission(ctx, revision, claimed, "https://fixture.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	_, body = get(t, ts, "/internal/ptr-contrib")
+	for _, want := range []string{
+		`title="Remote acceptance could not be verified. Reconcile before retrying.">Awaiting reconciliation</span>`,
+		`title="Remote acceptance is unknown; reconcile before retrying">Diagnostic</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("uncertain card missing %q", want)
+		}
+	}
+	if strings.Contains(body, fmt.Sprintf(`hx-post="/ptr/contrib/%d/rescind"`, uncertainID)) {
+		t.Error("uncertain contribution can be rescinded from the card")
+	}
 }
 
 func TestPTRContribActivityPanel(t *testing.T) {

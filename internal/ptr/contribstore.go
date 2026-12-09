@@ -75,7 +75,7 @@ CREATE INDEX IF NOT EXISTS contrib_log_kind_tag_hash ON contrib_log (kind, tag, 
 CREATE INDEX IF NOT EXISTS contrib_log_committed_at ON contrib_log (committed_at);
 CREATE TABLE IF NOT EXISTS contrib_emission (
 	item_id INTEGER PRIMARY KEY, destination TEXT NOT NULL, started_at INTEGER NOT NULL,
-	attempt TEXT NOT NULL DEFAULT ''
+	attempt TEXT NOT NULL DEFAULT '', legacy_status TEXT NOT NULL DEFAULT ''
 );
 `
 
@@ -146,16 +146,26 @@ func initializeContribStore(db *sql.DB) error {
 			return err
 		}
 	}
+	var hasLegacyStatus bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('contrib_emission') WHERE name='legacy_status')").Scan(&hasLegacyStatus); err != nil {
+		return err
+	}
+	if !hasLegacyStatus {
+		if _, err := tx.Exec("ALTER TABLE contrib_emission ADD COLUMN legacy_status TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	if !tracked {
 		// The previous sender could leave failed or sending rows after an
 		// unacknowledged POST and reset sending to staged at startup.
-		if _, err := tx.Exec(`UPDATE contrib_items SET status='uncertain',
-			error='Existing contribution has no verifiable receipt; reconcile before retrying'
-			WHERE status IN ('staged','sending','failed')`); err != nil {
+		if _, err := tx.Exec(`INSERT INTO contrib_emission(item_id,destination,started_at,legacy_status)
+			SELECT id,'',0,status FROM contrib_items WHERE status IN ('staged','sending','failed','uncertain')`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO contrib_emission(item_id,destination,started_at)
-			SELECT id,'',0 FROM contrib_items WHERE status='uncertain'`); err != nil {
+		// Keep any original diagnostic in error. The new status carries
+		// the requirement to reconcile before the item can be retried.
+		if _, err := tx.Exec(`UPDATE contrib_items SET status='uncertain'
+			WHERE status IN ('staged','sending','failed')`); err != nil {
 			return err
 		}
 	}
