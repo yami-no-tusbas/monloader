@@ -245,40 +245,46 @@ func newPreview(svc Service, hashHex string, tags []string) (*preview, error) {
 	return p, nil
 }
 
+// prepareAddition is shared by the manual diff and the additions-only preview.
+func prepareAddition(tag string, filter *ptr.TagFilter) contract.ContribToAdd {
+	mapped := mapping.ContribTagFor(tag)
+	entry := contract.ContribToAdd{Tag: tag, PTR: mapped.PTR}
+	if !mapped.Eligible() {
+		entry.Status, entry.Note = contract.PreviewIneligible, mapped.Note
+	} else if blocked, rule := filter.Blocks(mapped.PTR); blocked {
+		entry.Status, entry.Note = contract.PreviewFiltered, "blocked by the PTR tag filter ("+rule+")"
+	}
+	return entry
+}
+
 // adds records each tag's PTR spelling, so it runs before the removal pass.
 func (p *preview) adds(tags []string) []contract.ContribToAdd {
 	out := make([]contract.ContribToAdd, 0, len(tags))
 	for _, tag := range tags {
 		p.submitted[tag] = true
-		entry := contract.ContribToAdd{Tag: tag}
-		mapped := mapping.ContribTagFor(tag)
-		if !mapped.Eligible() {
-			entry.Status, entry.Note = contract.PreviewIneligible, mapped.Note
-			out = append(out, entry)
-			continue
+		entry := prepareAddition(tag, p.filter)
+		if entry.PTR != "" {
+			p.submittedPTR = append(p.submittedPTR, entry.PTR)
 		}
-		entry.PTR = mapped.PTR
-		p.submittedPTR = append(p.submittedPTR, mapped.PTR)
-		if blocked, rule := p.filter.Blocks(mapped.PTR); blocked {
-			entry.Status, entry.Note = contract.PreviewFiltered, "blocked by the PTR tag filter ("+rule+")"
+		if entry.Status != "" {
 			out = append(out, entry)
 			continue
 		}
 		if p.store != nil {
-			if waiting, err := p.store.UnsentByKindTag(ptr.ContribMappingAdd, mapped.PTR, p.hashRaw); err == nil && waiting {
+			if waiting, err := p.store.UnsentByKindTag(ptr.ContribMappingAdd, entry.PTR, p.hashRaw); err == nil && waiting {
 				entry.Status = contract.PreviewUnsent
 				out = append(out, entry)
 				continue
 			}
 		}
-		known, _ := mappingAddKnown(p.svc, p.displayed[mapped.PTR], mapped.PTR, p.hashRaw, p.covered)
+		known, _ := mappingAddKnown(p.svc, p.displayed[entry.PTR], entry.PTR, p.hashRaw, p.covered)
 		if known || p.carried[tag] {
 			entry.Status = contract.PreviewKnown
-		} else if p.store != nil && notTaken(p.store, mapped.PTR, p.hashRaw) {
+		} else if p.store != nil && notTaken(p.store, entry.PTR, p.hashRaw) {
 			entry.Status, entry.Note = contract.PreviewIneligible, notTakenNote
 		} else {
 			entry.Status = contract.PreviewNew
-			_, exists, err := p.svc.IdealTag(mapped.PTR)
+			_, exists, err := p.svc.IdealTag(entry.PTR)
 			entry.UnknownTag = err == nil && !exists
 		}
 		out = append(out, entry)

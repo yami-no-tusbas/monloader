@@ -363,13 +363,38 @@ func (t *Tool) FirstPost(ctx context.Context, url string) (map[string]any, error
 	return meta, err
 }
 
-func (t *Tool) fetchFirst(ctx context.Context, args ...string) (map[string]any, error) {
-	out, err := t.runOut(ctx, append(t.configArgs(), args...)...)
+// FetchPostItems uses the full metadata options of FirstPost. A bounded
+// listing preserves the per-file metadata that FirstPost would discard.
+func (t *Tool) FetchPostItems(ctx context.Context, url string) ([]Item, error) {
+	out, err := t.metadataOutput(ctx, "-j", "--range", "1-65", "--", url)
+	if err != nil {
+		return nil, err
+	}
+	res, err := parseResolve(out)
 	if err != nil {
 		return nil, t.redact(err)
 	}
+	if res.Err != nil {
+		return nil, t.redact(res.Err)
+	}
+	if len(res.Queue) != 0 || len(res.Items) > 64 {
+		return nil, &outcome.CodedError{Code: outcome.ErrCodeMappingFailed, Msg: "metadata listing is ambiguous or over the file limit"}
+	}
+	return res.Items, nil
+}
+
+func (t *Tool) fetchFirst(ctx context.Context, args ...string) (map[string]any, error) {
+	out, err := t.metadataOutput(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
 	meta, err := firstPostMeta(out)
 	return meta, t.redact(err)
+}
+
+func (t *Tool) metadataOutput(ctx context.Context, args ...string) ([]byte, error) {
+	out, err := t.runOut(ctx, append(t.configArgs(), args...)...)
+	return out, t.redact(err)
 }
 
 const (

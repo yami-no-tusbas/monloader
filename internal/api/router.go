@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/monbooru/monloader/internal/config"
 	"github.com/monbooru/monloader/internal/contrib"
@@ -43,15 +45,17 @@ type Host struct {
 }
 
 type Handler struct {
-	queue     *queue.Queue
-	runner    gdl.Runner
-	mapper    *mapping.Mapper
-	cfg       *config.Provider
-	catalog   *gdl.Catalog
-	version   string
-	siteState *sitestate.Tracker
-	ptr       PTRService
-	host      Host
+	queue        *queue.Queue
+	runner       gdl.Runner
+	mapper       *mapping.Mapper
+	cfg          *config.Provider
+	catalog      *gdl.Catalog
+	version      string
+	siteState    *sitestate.Tracker
+	ptr          PTRService
+	host         Host
+	bulkMu       sync.Mutex
+	bulkCooldown map[string]time.Time
 }
 
 func New(q *queue.Queue, runner gdl.Runner, mapper *mapping.Mapper, cfg *config.Provider, catalog *gdl.Catalog, version string, siteState *sitestate.Tracker, ptrSvc PTRService, host Host) *Handler {

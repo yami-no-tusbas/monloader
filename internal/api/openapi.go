@@ -429,6 +429,48 @@ func (h *Handler) endpoints() []endpoint {
 			Handler: h.ptrContribPreview,
 		},
 		{
+			Method: "POST", Path: "/api/v1/ptr/contrib/bulk-preview", ReadScope: true,
+			Summary: "Simulate PTR mapping additions", OperationID: "ptrBulkPreview",
+			Request: &reqBody{Required: []string{"sha256", "tags"}, Props: []prop{
+				{Name: "sha256", Type: "string"},
+				{Name: "tags", Type: "array", Items: &prop{Type: "string"}},
+			}},
+			Responses: []response{
+				{Status: "200", Description: "Read-only mapping verdicts", Props: []prop{
+					{Name: "mappings", Type: "array", Items: &prop{Type: "object", Props: []prop{
+						{Name: "tag", Type: "string"}, {Name: "ptr", Type: "string"}, {Name: "ideal", Type: "string"}, {Name: "state", Type: "string"},
+					}}},
+				}},
+				{Status: "400", Description: "Malformed body", Ref: "Error"},
+				{Status: "409", Description: "PTR mapping state could not be verified", Ref: "Error"},
+			},
+			Handler: h.ptrBulkPreview,
+		},
+		{
+			Method: "POST", Path: "/api/v1/ptr/contrib/verify-post", ReadScope: true,
+			Summary: "Read declared file digests and original categorized tags of a booru post", OperationID: "verifyBulkPost",
+			Request: &reqBody{Required: []string{"site"}, Props: []prop{
+				{Name: "site", Type: "string"}, {Name: "post_id", Type: "string"}, {Name: "md5", Type: "string"},
+			}},
+			Responses: []response{
+				{Status: "200", Description: "Post metadata grouped by file digest", Props: []prop{
+					{Name: "post_id", Type: "string"}, {Name: "verified_at", Type: "string"},
+					{Name: "files", Type: "array", Items: &prop{Type: "object", Props: []prop{
+						{Name: "md5", Type: "string"},
+						{Name: "tags", Type: "array", Items: &prop{Type: "object", Props: []prop{
+							{Name: "category", Type: "string"}, {Name: "name", Type: "string"},
+						}}},
+					}}},
+				}},
+				{Status: "400", Description: "Invalid booru or lookup key", Ref: "Error"},
+				{Status: "409", Description: "Post metadata could not identify the mapping", Ref: "Error"},
+				{Status: "429", Description: "Source limits metadata reads", Ref: "Error"},
+				{Status: "502", Description: "Post metadata could not be read", Ref: "Error"},
+				{Status: "503", Description: "Metadata reader unavailable", Ref: "Error"},
+			},
+			Handler: h.verifyBulkPost,
+		},
+		{
 			Method: "POST", Path: "/api/v1/ptr/contrib/pair-preview", ReadScope: true,
 			Summary: "Resolve a relation pair's contribution direction", OperationID: "ptrContribPairPreview",
 			Description: "For a sibling (a=bad, b=good) or parent (a=child, b=parent) pair in monbooru " +
