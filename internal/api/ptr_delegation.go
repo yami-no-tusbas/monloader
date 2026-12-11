@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"time"
@@ -61,7 +63,14 @@ func (h *Handler) ptrAcceptBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req contract.PTRBatchTransfer
-	if !contract.DecodeJSON(w, r, &req, maxRequestBody) {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBody))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		contract.RefuseJSONBody(w, err, maxRequestBody)
+		return
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		contract.WriteError(w, 400, errInvalidRequest, "expected one batch transfer")
 		return
 	}
 	if !contrib.ValidHash(req.Scope) {
@@ -216,7 +225,10 @@ func (h *Handler) processDelegatedBatch(ctx context.Context, store *ptr.ContribS
 	if errors.Is(err, monbooru.ErrPTRBatchUnauthorized) {
 		return finish("excluded", "Confirmed operation unavailable at the paired MonBooru", 0)
 	}
-	if err != nil || check.State == "deferred" {
+	if err != nil {
+		return finish("pending", "Waiting for MonBooru or fresh source evidence", 15*time.Second)
+	}
+	if check.State == "deferred" {
 		return finish("pending", "Waiting for MonBooru or fresh source evidence", time.Minute)
 	}
 	if check.State == "excluded" {
@@ -231,7 +243,9 @@ func (h *Handler) processDelegatedBatch(ctx context.Context, store *ptr.ContribS
 	if sender.Contrib() != store {
 		return nil
 	}
-	if err := store.RecordBatchAuthorization(ctx, *req, *req); err != nil {
+	if err := store.RecordBatchAuthorization(ctx, *req, *req); errors.Is(err, ptr.ErrBatchAuthorization) {
+		return finish("excluded", "Proof would change a previously registered authorization", 0)
+	} else if err != nil {
 		return err
 	}
 	out, err := contrib.SendBatchMapping(ctx, sender, *req, time.Duration(h.cfg.Current().PTR.CommitSleep*float64(time.Second)))
