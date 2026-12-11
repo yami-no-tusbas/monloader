@@ -18,6 +18,7 @@ type endpoint struct {
 	NoAuth bool
 	// ReadScope lets a read token call a POST that writes nothing.
 	ReadScope bool
+	Paired    string
 	Params    []param
 	Request   *reqBody
 	Responses []response
@@ -427,24 +428,6 @@ func (h *Handler) endpoints() []endpoint {
 				{Status: "409", Description: "The PTR index is not available", Ref: "Error"},
 			},
 			Handler: h.ptrContribPreview,
-		},
-		{
-			Method: "POST", Path: "/api/v1/ptr/contrib/batches",
-			Summary: "Persist a complete confirmed PTR batch", OperationID: "acceptPTRBatch",
-			Responses: []response{{Status: "200", Description: "Durably accepted batch"}, {Status: "403", Description: "Unconfirmed scope", Ref: "Error"}},
-			Handler:   h.ptrAcceptBatch,
-		},
-		{
-			Method: "GET", Path: "/api/v1/ptr/contrib/batches/{scope}",
-			Summary: "Read a delegated PTR batch", OperationID: "readPTRBatch",
-			Responses: []response{{Status: "200", Description: "Batch state"}},
-			Handler:   h.ptrDelegatedBatch,
-		},
-		{
-			Method: "POST", Path: "/api/v1/ptr/contrib/batches/{scope}",
-			Summary: "Pause, resume or cancel a delegated PTR batch", OperationID: "controlPTRBatch",
-			Responses: []response{{Status: "200", Description: "Batch state"}},
-			Handler:   h.ptrDelegatedBatch,
 		},
 		{
 			Method: "POST", Path: "/api/v1/ptr/contrib/batch-mapping",
@@ -950,6 +933,7 @@ func (h *Handler) endpoints() []endpoint {
 			Handler: h.openAPIDocs,
 		},
 	}
+	eps = append(eps, h.delegatedBatchEndpoints()...)
 	for i, e := range eps {
 		if e.NoAuth {
 			continue
@@ -957,9 +941,13 @@ func (h *Handler) endpoints() []endpoint {
 		if e.Request != nil {
 			eps[i].Responses = append(eps[i].Responses, response{Status: "413", Description: "JSON body exceeds 1 MiB", Ref: "Error"})
 		}
+		forbidden := "insufficient_scope: the token lacks the scope this operation needs"
+		if e.Paired != "" {
+			forbidden += " or does not belong to the paired " + e.Paired + " application"
+		}
 		eps[i].Responses = append(eps[i].Responses,
 			response{Status: "401", Description: "unauthorized: no bearer token, or one that matches none", Ref: "Error"},
-			response{Status: "403", Description: "insufficient_scope: the token lacks the scope this operation needs", Ref: "Error"},
+			response{Status: "403", Description: forbidden, Ref: "Error"},
 			response{Status: "503", Description: "api_disabled: no API token exists yet", Ref: "Error"},
 		)
 	}

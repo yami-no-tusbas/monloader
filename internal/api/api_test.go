@@ -942,7 +942,7 @@ func TestEveryEndpointIsGatedAsDeclared(t *testing.T) {
 				t.Errorf("no header = %d, want 401", resp.StatusCode)
 			}
 			want := http.StatusForbidden
-			if scopeForMethod(e.Method) == config.ScopeRead || e.ReadScope {
+			if e.Paired == "" && (scopeForMethod(e.Method) == config.ScopeRead || e.ReadScope) {
 				want = 0
 			}
 			resp, body := doJSON(t, e.Method, url, "ro-token", "{}")

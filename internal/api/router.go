@@ -83,7 +83,7 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 			if e.ReadScope {
 				scope = config.ScopeRead
 			}
-			fn = h.auth(scope, fn)
+			fn = h.auth(scope, e.Paired, fn)
 		}
 		mux.HandleFunc(e.Method+" "+e.Path, fn)
 	}
@@ -95,11 +95,16 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 }
 
 // CORS goes on before the checks so the extension can read a refusal.
-func (h *Handler) auth(scope string, next http.HandlerFunc) http.HandlerFunc {
+func (h *Handler) auth(scope, paired string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		SetCORS(w, r)
-		if _, status, code, msg := h.cfg.Current().Auth.Tokens.Authorize(r.Header.Get("Authorization"), scope); status != 0 {
+		token, status, code, msg := h.cfg.Current().Auth.Tokens.Authorize(r.Header.Get("Authorization"), scope)
+		if status != 0 {
 			contract.WriteError(w, status, code, msg)
+			return
+		}
+		if paired != "" && (token.Paired != paired || token.ID == "") {
+			contract.WriteError(w, 403, "insufficient_scope", "the paired application token is required")
 			return
 		}
 		next(w, r)
