@@ -225,6 +225,14 @@ func main() {
 		IdleTimeout: 120 * time.Second,
 	}
 
+	batchCtx, stopBatches := context.WithCancel(context.Background())
+	defer stopBatches()
+	batchesDone := make(chan struct{})
+	go func() {
+		defer close(batchesDone)
+		srv.RunPTRBatches(batchCtx)
+	}()
+
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
@@ -283,6 +291,8 @@ func main() {
 	q.Stop()
 	_ = drainHTTP(httpSrv, shutdownDrain)
 	q.Close()
+	stopBatches()
+	<-batchesDone
 	ptrEngine.Disable()
 	restartOnExit = srv.RestartRequested()
 }

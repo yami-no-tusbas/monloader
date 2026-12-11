@@ -1,0 +1,205 @@
+package ptr
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/monbooru/monloader/internal/shared/contract"
+)
+
+const delegatedBatchSchema = `
+CREATE TABLE IF NOT EXISTS ptr_delegated_batches (
+ scope TEXT PRIMARY KEY, peer TEXT NOT NULL, job_id INTEGER NOT NULL, confirmed_at INTEGER NOT NULL,
+ manifest TEXT NOT NULL, control TEXT NOT NULL DEFAULT 'active', UNIQUE(peer,job_id)
+);
+CREATE TABLE IF NOT EXISTS ptr_delegated_items (
+ operation TEXT PRIMARY KEY, scope TEXT NOT NULL REFERENCES ptr_delegated_batches(scope), position INTEGER NOT NULL,
+ member TEXT NOT NULL, spelling TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+ diagnostic TEXT NOT NULL DEFAULT '', ready_at INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(scope,position)
+);
+CREATE TABLE IF NOT EXISTS ptr_delegated_receipts (operation TEXT PRIMARY KEY, log_id INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS ptr_delegated_prune_receipt AFTER DELETE ON contrib_log
+ BEGIN DELETE FROM ptr_delegated_receipts WHERE log_id=OLD.id; END;
+CREATE INDEX IF NOT EXISTS ptr_delegated_ready ON ptr_delegated_items(state,ready_at,scope,position);
+`
+
+func (s *ContribStore) AcceptDelegatedBatch(ctx context.Context, peer string, m contract.PTRBatchManifest) error {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO ptr_delegated_batches(scope,peer,job_id,confirmed_at,manifest)
+		VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, m.Scope, peer, m.JobID, m.ConfirmedAt, string(raw))
+	if err != nil {
+		return err
+	}
+	created, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if created == 0 {
+		var same bool
+		err := tx.QueryRowContext(ctx, "SELECT peer=? AND manifest=? FROM ptr_delegated_batches WHERE scope=?", peer, string(raw), m.Scope).Scan(&same)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !same) {
+			return ErrBatchAuthorization
+		}
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	for position, member := range m.Members {
+		body, err := json.Marshal(member)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ptr_delegated_items(operation,scope,position,member,spelling)
+			VALUES(?,?,?,?,?)`, member.Operation, m.Scope, position, string(body), member.Spelling); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+type DelegatedBatchWork struct {
+	Scope, Peer string
+	Target      contract.PTRBatchTarget
+	Member      contract.PTRBatchMember
+}
+
+func (s *ContribStore) NextDelegatedBatchItem(ctx context.Context) (DelegatedBatchWork, error) {
+	var work DelegatedBatchWork
+	var target, member string
+	err := s.db.QueryRowContext(ctx, `SELECT j.scope,j.peer,json_extract(j.manifest,'$.target'),i.member
+		FROM ptr_delegated_items i JOIN ptr_delegated_batches j USING(scope)
+		WHERE i.state='pending' AND i.ready_at<=? AND j.control='active'
+		ORDER BY i.ready_at,j.confirmed_at,i.position LIMIT 1`, time.Now().Unix()).
+		Scan(&work.Scope, &work.Peer, &target, &member)
+	if err != nil {
+		return work, err
+	}
+	if err := json.Unmarshal([]byte(target), &work.Target); err != nil {
+		return work, err
+	}
+	return work, json.Unmarshal([]byte(member), &work.Member)
+}
+
+func (s *ContribStore) FinishDelegatedBatchItem(ctx context.Context, operation, state, diagnostic string, delay time.Duration) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE ptr_delegated_items SET state=?,diagnostic=?,ready_at=?
+		WHERE operation=? AND state='pending'`, state, diagnostic, time.Now().Add(delay).Unix(), operation)
+	return err
+}
+
+func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (contract.PTRBatchTask, error) {
+	task := contract.PTRBatchTask{Scope: scope, Items: []contract.PTRBatchTaskItem{}}
+	err := s.db.QueryRowContext(ctx, `SELECT job_id,confirmed_at,control
+		FROM ptr_delegated_batches WHERE scope=? AND (?='' OR peer=?)`, scope, peer, peer).
+		Scan(&task.JobID, &task.ConfirmedAt, &task.Control)
+	if err != nil {
+		return task, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT i.operation,i.spelling,
+		CASE WHEN c.outcome='applied' THEN 'applied' WHEN a.id IS NOT NULL THEN a.state
+		WHEN j.control='cancelled' AND i.state='pending' THEN 'cancelled' ELSE i.state END,
+		COALESCE(NULLIF(a.diagnostic,''),i.diagnostic),i.ready_at
+		FROM ptr_delegated_items i JOIN ptr_delegated_batches j USING(scope)
+		LEFT JOIN contrib_batch_attempts a ON a.id=i.operation
+		LEFT JOIN ptr_delegated_receipts receipt ON receipt.operation=i.operation
+		LEFT JOIN contrib_log c ON c.id=receipt.log_id
+		WHERE i.scope=? ORDER BY i.position`, scope)
+	if err != nil {
+		return task, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item contract.PTRBatchTaskItem
+		if err := rows.Scan(&item.Operation, &item.Spelling, &item.State, &item.Diagnostic, &item.ReadyAt); err != nil {
+			return task, err
+		}
+		task.Items = append(task.Items, item)
+	}
+	return task, rows.Err()
+}
+
+func (s *ContribStore) DelegatedBatches(ctx context.Context) ([]contract.PTRBatchTask, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT scope FROM ptr_delegated_batches ORDER BY confirmed_at DESC,scope")
+	if err != nil {
+		return nil, err
+	}
+	var scopes []string
+	for rows.Next() {
+		var scope string
+		if err := rows.Scan(&scope); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		scopes = append(scopes, scope)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	var tasks []contract.PTRBatchTask
+	for _, scope := range scopes {
+		task, err := s.DelegatedBatch(ctx, scope, "")
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, task)
+	}
+	return tasks, nil
+}
+
+func (s *ContribStore) ControlDelegatedBatch(ctx context.Context, scope, peer, action string) error {
+	var control string
+	switch action {
+	case "pause":
+		control = "paused"
+	case "resume":
+		control = "active"
+	case "cancel":
+		control = "cancelled"
+	default:
+		return ErrBatchAuthorization
+	}
+	r, err := s.db.ExecContext(ctx, `UPDATE ptr_delegated_batches SET control=?
+		WHERE scope=? AND (?='' OR peer=?) AND (control!='cancelled' OR ?='cancelled')`, control, scope, peer, peer, control)
+	if err != nil {
+		return err
+	}
+	n, err := r.RowsAffected()
+	if n == 0 && err == nil {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+// The control check shares the transaction that makes the remote send
+// indeterminate. A later pause or cancel cannot undo a committed intent.
+func checkDelegatedBatchControl(ctx context.Context, tx *sql.Tx, operation string) error {
+	var blocked bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ptr_delegated_items i
+		JOIN ptr_delegated_batches j USING(scope)
+		WHERE i.operation=? AND (j.control!='active' OR i.state!='pending'))`, operation).Scan(&blocked)
+	if err == nil && blocked {
+		return ErrDelegatedBatchStopped
+	}
+	return err
+}
+
+var ErrDelegatedBatchStopped = errors.New("delegated batch is paused, cancelled or already processed")
+
+func (s *ContribStore) HasDelegatedBatch(ctx context.Context, scope string) (known bool, err error) {
+	err = s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ptr_delegated_batches WHERE scope=?)", scope).Scan(&known)
+	return
+}

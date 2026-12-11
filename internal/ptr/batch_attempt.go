@@ -133,6 +133,9 @@ func (s *ContribStore) BeginBatchMapping(ctx context.Context, revision int64, a 
 		return errors.New("invalid PTR batch mapping intent")
 	}
 	return s.withRevision(ctx, revision, func(tx *sql.Tx) error {
+		if err := checkDelegatedBatchControl(ctx, tx, a.ID); err != nil {
+			return err
+		}
 		now := time.Now()
 		if a.VerifiedAt.Before(now.Add(-5*time.Minute)) || a.VerifiedAt.After(now.Add(time.Minute)) {
 			return errors.New("mapping attestation expired before recording the send intent")
@@ -192,7 +195,11 @@ func (s *ContribStore) ResolveBatchMapping(ctx context.Context, attemptID, state
 	}
 	switch state {
 	case BatchAccepted:
-		if _, err := completeContribution(tx, item, OutcomeAcknowledged); err != nil {
+		logID, err := completeContribution(tx, item, OutcomeAcknowledged)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO ptr_delegated_receipts(operation,log_id) SELECT operation,? FROM ptr_delegated_items WHERE operation=?", logID, attemptID); err != nil {
 			return err
 		}
 	case BatchRejected:

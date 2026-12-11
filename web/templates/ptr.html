@@ -1,5 +1,6 @@
 {{define "ptr"}}{{template "doc_head" .}}
 {{template "topbar" .}}
+<script src="/static/ptr_batches.js" defer></script>
 <div class="content-scroll">
 <main id="content" class="ptr-shell">
   <h2>Public Tag Repository</h2>
@@ -8,6 +9,7 @@
   <div id="ptr-body"{{if eq .PTR.Status.State "syncing"}} hx-get="/internal/ptr-status" hx-trigger="every 2s" hx-swap="innerHTML"{{end}}>
     {{template "ptr_body" .}}
   </div>
+  <div id="ptr-batches" data-ptr-live="/internal/ptr-batches"></div>
   {{if ne .PTR.Status.State "disabled"}}
   <div id="ptr-account" hx-get="/internal/ptr-account" hx-trigger="load" hx-swap="innerHTML"></div>
   <div id="ptr-contrib" hx-get="/internal/ptr-contrib" hx-trigger="load" hx-swap="innerHTML"></div>

@@ -1,0 +1,56 @@
+package contract
+
+// A transfer request carries only a lookup key. The receiver reads the complete
+// immutable manifest from its configured, authenticated MonBooru peer.
+type PTRBatchTransfer struct {
+	Scope string `json:"scope"`
+}
+
+type PTRBatchMember struct {
+	Operation string `json:"operation"`
+	ImageID   int64  `json:"image_id"`
+	SHA256    string `json:"sha256"`
+	LocalTag  string `json:"local_tag"`
+	Spelling  string `json:"spelling"`
+	Ideal     string `json:"ideal"`
+	Site      string `json:"site"`
+	PostID    string `json:"post_id"`
+}
+
+type PTRBatchManifest struct {
+	Scope       string           `json:"scope"`
+	JobID       int64            `json:"job_id"`
+	ConfirmedAt int64            `json:"confirmed_at"`
+	Target      PTRBatchTarget   `json:"target"`
+	Members     []PTRBatchMember `json:"members"`
+}
+
+type PTRBatchRevalidation struct {
+	State string                  `json:"state"`
+	Proof *PTRBatchMappingRequest `json:"proof,omitempty"`
+}
+
+type PTRBatchTaskItem struct {
+	Operation  string `json:"operation"`
+	Spelling   string `json:"spelling"`
+	State      string `json:"state"`
+	Diagnostic string `json:"diagnostic,omitempty"`
+	ReadyAt    int64  `json:"ready_at,omitempty"`
+}
+
+type PTRBatchTask struct {
+	Scope       string             `json:"scope"`
+	JobID       int64              `json:"job_id"`
+	ConfirmedAt int64              `json:"confirmed_at"`
+	Control     string             `json:"control"`
+	Items       []PTRBatchTaskItem `json:"items"`
+}
+
+type PTRBatchControl struct {
+	Action string `json:"action"`
+}
+
+func (m PTRBatchMember) Matches(req PTRBatchMappingRequest) bool {
+	return m.Operation == req.Operation && m.SHA256 == req.SHA256 &&
+		m.Spelling == req.Spelling && m.Ideal == req.Ideal && m.Site == req.Site && m.PostID == req.PostID
+}

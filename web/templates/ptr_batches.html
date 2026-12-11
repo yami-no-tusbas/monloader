@@ -1,0 +1,27 @@
+{{define "ptr_batches"}}
+<section class="settings-section">
+  <div class="settings-section-header"><h3>Confirmed contribution batches</h3></div>
+  {{if .BatchError}}<p role="alert">Batch history is temporarily unavailable.</p>{{end}}
+  {{$csrf := .CSRFToken}}
+  {{range .Batches}}
+  <article class="ptr-batch" data-ptr-batch="{{.Scope}}">
+    <h4>Batch {{.JobID}} · {{humanDate .ConfirmedAt}} · {{.Control}}</h4>
+    <progress value="{{ptrBatchProcessed .}}" max="{{len .Items}}" aria-label="Batch progress"></progress>
+    <p>{{ptrBatchRemaining .}} remaining · {{len .Items}} confirmed</p>
+    {{if and (ptrBatchRemaining .) (ne .Control "cancelled")}}
+    <form method="post" action="/ptr/batches/{{.Scope}}">
+      <input type="hidden" name="_csrf" value="{{$csrf}}">
+      {{if eq .Control "paused"}}<button name="action" value="resume">Resume</button>{{else}}<button name="action" value="pause">Pause</button>{{end}}
+      <button name="action" value="cancel">Cancel remaining</button>
+    </form>
+    {{end}}
+    <details id="ptr-batch-{{.Scope}}">
+      <summary>Mapping results</summary>
+      <table class="stats-table"><thead><tr><th>Mapping</th><th>State</th><th>Diagnostic</th></tr></thead>
+      <tbody>{{range .Items}}<tr><td>{{.Spelling}}</td><td>{{.State}}</td><td>{{.Diagnostic}}{{if and (eq .State "pending") .ReadyAt}} · {{humanDue .ReadyAt}}{{end}}</td></tr>{{end}}</tbody></table>
+    </details>
+  </article>
+  {{else}}<p>No delegated batches received.</p>{{end}}
+</section>
+{{end}}
+

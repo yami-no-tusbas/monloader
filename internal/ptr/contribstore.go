@@ -135,7 +135,7 @@ func initializeContribStore(db *sql.DB) error {
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='contrib_emission')`).Scan(&tracked); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(contribSchema + bulkReservationSchema + batchAttemptSchema); err != nil {
+	if _, err := tx.Exec(contribSchema + bulkReservationSchema + batchAttemptSchema + delegatedBatchSchema); err != nil {
 		return err
 	}
 	var hasAttempt bool

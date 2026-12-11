@@ -257,6 +257,15 @@ func (h *Handler) ptrSendBatchMapping(w http.ResponseWriter, r *http.Request) {
 		contract.WriteError(w, 503, errPTRUnavailable, "PTR batch authorization unavailable")
 		return
 	}
+	known, err := store.HasDelegatedBatch(r.Context(), req.Scope)
+	if err != nil {
+		contract.WriteError(w, 503, errPTRUnavailable, "batch authorization unavailable")
+		return
+	}
+	if known {
+		contract.WriteError(w, 403, "ptr_batch_unauthorized", "delegated batches accept no individual dispatch")
+		return
+	}
 	confirmed, err := peer.PTRBatchAuthorization(r.Context(), req.Scope, req.Operation)
 	if err == nil {
 		err = store.RecordBatchAuthorization(r.Context(), req, confirmed)

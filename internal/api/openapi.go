@@ -429,6 +429,24 @@ func (h *Handler) endpoints() []endpoint {
 			Handler: h.ptrContribPreview,
 		},
 		{
+			Method: "POST", Path: "/api/v1/ptr/contrib/batches",
+			Summary: "Persist a complete confirmed PTR batch", OperationID: "acceptPTRBatch",
+			Responses: []response{{Status: "200", Description: "Durably accepted batch"}, {Status: "403", Description: "Unconfirmed scope", Ref: "Error"}},
+			Handler:   h.ptrAcceptBatch,
+		},
+		{
+			Method: "GET", Path: "/api/v1/ptr/contrib/batches/{scope}",
+			Summary: "Read a delegated PTR batch", OperationID: "readPTRBatch",
+			Responses: []response{{Status: "200", Description: "Batch state"}},
+			Handler:   h.ptrDelegatedBatch,
+		},
+		{
+			Method: "POST", Path: "/api/v1/ptr/contrib/batches/{scope}",
+			Summary: "Pause, resume or cancel a delegated PTR batch", OperationID: "controlPTRBatch",
+			Responses: []response{{Status: "200", Description: "Batch state"}},
+			Handler:   h.ptrDelegatedBatch,
+		},
+		{
 			Method: "POST", Path: "/api/v1/ptr/contrib/batch-mapping",
 			Summary: "Send one confirmed PTR mapping addition", OperationID: "ptrBatchMapping",
 			Description: "MonLoader checks the active authorization with the paired MonBooru instance before any PTR request.",

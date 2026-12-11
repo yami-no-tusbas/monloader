@@ -62,8 +62,9 @@ type Desktop struct {
 }
 
 type Server struct {
-	cfg        *config.Provider
-	configPath string
+	ptrBatchAPI *api.Handler
+	cfg         *config.Provider
+	configPath  string
 	// Not derived from configPath: the desktop profile keeps state apart
 	// from the config.
 	stateDir string
@@ -217,6 +218,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /ptr", s.ptrScreen)
 	mux.HandleFunc("GET /internal/ptr-status", s.ptrStatusFragment)
+	mux.HandleFunc("GET /internal/ptr-batches", s.ptrBatchesFragment)
+	mux.HandleFunc("POST /ptr/batches/{scope}", s.ptrBatchControl)
 	mux.HandleFunc("POST /ptr/enable", s.ptrEnable)
 	mux.HandleFunc("POST /ptr/pause", s.ptrHold(s.ptr.Pause, true, "ptr sync paused"))
 	mux.HandleFunc("POST /ptr/resume", s.ptrHold(s.ptr.Resume, false, "ptr sync resumed"))
@@ -294,7 +297,8 @@ func (s *Server) Handler() http.Handler {
 		SimMissing: s.sim.Missing,
 		Monbooru:   s.client,
 	}
-	api.New(s.queue, s.runner, s.mapper, s.cfg, s.catalog, Version, s.siteState, s.ptr, host).Mount(mux)
+	s.ptrBatchAPI = api.New(s.queue, s.runner, s.mapper, s.cfg, s.catalog, Version, s.siteState, s.ptr, host)
+	s.ptrBatchAPI.Mount(mux)
 
 	var h http.Handler = mux
 	h = limitFormBody(s.sessions.Guard(h, nil))
@@ -318,21 +322,23 @@ func (s *Server) hostMiddleware(next http.Handler) http.Handler {
 
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"humanSince":   humanSince,
-		"humanDue":     humanDue,
-		"humanAgo":     humanAgo,
-		"humanDate":    humanDate,
-		"stampLocal":   stampLocal,
-		"join":         strings.Join,
-		"itemCap":      func() int { return maxQueueItems },
-		"moreSummary":  moreSummary,
-		"errorLabel":   errorLabel,
-		"authLabel":    authLabel,
-		"itemView":     itemView,
-		"clientMeta":   clientMeta,
-		"jobKindLabel": jobKindLabel,
-		"docPage":      docPage,
-		"draft":        draft,
+		"humanSince":        humanSince,
+		"humanDue":          humanDue,
+		"humanAgo":          humanAgo,
+		"humanDate":         humanDate,
+		"ptrBatchRemaining": ptrBatchRemaining,
+		"ptrBatchProcessed": ptrBatchProcessed,
+		"stampLocal":        stampLocal,
+		"join":              strings.Join,
+		"itemCap":           func() int { return maxQueueItems },
+		"moreSummary":       moreSummary,
+		"errorLabel":        errorLabel,
+		"authLabel":         authLabel,
+		"itemView":          itemView,
+		"clientMeta":        clientMeta,
+		"jobKindLabel":      jobKindLabel,
+		"docPage":           docPage,
+		"draft":             draft,
 	}
 }
 

@@ -91,7 +91,14 @@ func TestP3CrossAppPeer(t *testing.T) {
 	peer := &p3CrossPTR{stubPTR: &stubPTR{enabled: true, hasKey: true, contrib: store,
 		status: ptr.Status{Enabled: true, State: ptr.StateReady}, idealTags: map[string]string{"red hair": "red hair"}}}
 	cfg := testCfg("sim")
-	server, _ := serveFull(t, cfg, peer, fakeProc{}, crossBatchPeer(t, control, cfg))
+	cfg.Auth.Tokens[0].Paired = contract.AppMonbooru
+	callback := crossBatchPeer(t, control, cfg)
+	batchCtx, stopBatches := context.WithCancel(context.Background())
+	worker := New(nil, nil, nil, config.NewProvider(cfg), nil, "", nil, peer, Host{Monbooru: callback})
+	workerDone := make(chan struct{})
+	go func() { defer close(workerDone); worker.RunPTRBatches(batchCtx) }()
+	defer func() { stopBatches(); <-workerDone }()
+	server, _ := serveFull(t, cfg, peer, fakeProc{}, callback)
 	if err := os.WriteFile(filepath.Join(control, "url"), []byte(server.URL), 0600); err != nil {
 		t.Fatal(err)
 	}

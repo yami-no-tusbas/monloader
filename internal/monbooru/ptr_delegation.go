@@ -1,0 +1,50 @@
+package monbooru
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/monbooru/monloader/internal/shared/contract"
+)
+
+func (c *Client) PTRBatchManifest(ctx context.Context, scope string) (contract.PTRBatchManifest, error) {
+	var manifest contract.PTRBatchManifest
+	err := c.readDelegatedPTR(ctx, "/"+url.PathEscape(scope)+"/manifest", &manifest, 5*time.Second)
+	return manifest, err
+}
+
+func (c *Client) RevalidatePTRBatch(ctx context.Context, scope, operation string) (contract.PTRBatchRevalidation, error) {
+	var proof contract.PTRBatchRevalidation
+	err := c.readDelegatedPTR(ctx, "/"+url.PathEscape(scope)+"/operations/"+url.PathEscape(operation)+"/revalidate", &proof, 30*time.Second)
+	return proof, err
+}
+
+func (c *Client) readDelegatedPTR(ctx context.Context, path string, out any, timeout time.Duration) error {
+	peer := c.cfg.Current().Monbooru
+	if peer.Held() {
+		return errors.New("MonBooru pairing is unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resp, body, err := c.do(ctx, http.MethodGet, strings.TrimRight(peer.APIURL, "/")+"/api/v1/ptr-batches"+path, "", nil, peer.APIToken)
+	if err != nil {
+		return err
+	}
+	switch resp.StatusCode {
+	case http.StatusNotFound, http.StatusForbidden:
+		return ErrPTRBatchUnauthorized
+	case http.StatusOK:
+	default:
+		return errors.New("paired MonBooru batch endpoint unavailable")
+	}
+	current := c.cfg.Current().Monbooru
+	if current.Held() || current.APIURL != peer.APIURL || current.APIToken != peer.APIToken {
+		return errors.New("MonBooru pairing changed during batch verification")
+	}
+	return json.Unmarshal(body, out)
+}
