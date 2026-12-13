@@ -64,6 +64,7 @@ type Options struct {
 	SHA256         string  `json:"sha256,omitempty"`
 	ContribIDs     []int64 `json:"-"`
 	ContribBacklog bool    `json:"-"`
+	ContribScope   string  `json:"-"`
 }
 
 // WithItems sets how many posts a run takes; 0 keeps the configured cap.
@@ -98,21 +99,22 @@ const maxDropReports = 4
 // Queue's mu guards the FIFO, the running set and the history ring; a
 // Job's own mu may be taken under it.
 type Queue struct {
-	mu               sync.Mutex
-	cond             *sync.Cond
-	pending          []*Job
-	running          map[int64]*Job
-	cancels          map[int64]context.CancelFunc
-	finished         []*Job
-	index            map[int64]*Job
-	series           map[int64]series
-	maxFinished      int
-	retention        time.Duration
-	successRetention time.Duration
-	nextID           int64
-	closed           bool
-	stopped          chan struct{}
-	paused           bool
+	contribAdmissionMu sync.Mutex
+	mu                 sync.Mutex
+	cond               *sync.Cond
+	pending            []*Job
+	running            map[int64]*Job
+	cancels            map[int64]context.CancelFunc
+	finished           []*Job
+	index              map[int64]*Job
+	series             map[int64]series
+	maxFinished        int
+	retention          time.Duration
+	successRetention   time.Duration
+	nextID             int64
+	closed             bool
+	stopped            chan struct{}
+	paused             bool
 	// The app's own hold, apart from the operator's pause, so neither can undo
 	// the other.
 	held bool
@@ -1036,4 +1038,15 @@ func (q *Queue) evictableLocked() int {
 		}
 	}
 	return 0
+}
+
+func (q *Queue) EnsureNativeContrib(scope string) {
+	q.contribAdmissionMu.Lock()
+	defer q.contribAdmissionMu.Unlock()
+	q.mu.Lock()
+	live := q.liveLocked(func(j *Job) bool { return j.Kind == KindContrib && j.ContribScope == scope })
+	q.mu.Unlock()
+	if !live {
+		q.Enqueue("", Options{Kind: KindContrib, ContribScope: scope, Priority: true})
+	}
 }

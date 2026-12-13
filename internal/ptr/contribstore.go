@@ -135,7 +135,7 @@ func initializeContribStore(db *sql.DB) error {
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='contrib_emission')`).Scan(&tracked); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(contribSchema + bulkReservationSchema + batchAttemptSchema + delegatedBatchSchema); err != nil {
+	if _, err := tx.Exec(contribSchema + bulkReservationSchema + batchAttemptSchema + delegatedBatchSchema + nativeBatchSchema); err != nil {
 		return err
 	}
 	var hasAttempt bool
@@ -328,6 +328,30 @@ func (s *ContribStore) Complete(it ContribItem) (logID int64, err error) {
 		return 0, err
 	}
 	return logID, tx.Commit()
+}
+
+func (s *ContribStore) CompleteAcknowledged(it ContribItem, destination string) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	id, err := completeContribution(tx, it, OutcomeAcknowledged)
+	if err != nil {
+		return 0, err
+	}
+	if err := rememberContributionDestination(tx, id, destination); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+func rememberContributionDestination(tx *sql.Tx, id int64, destination string) error {
+	if destination == "" {
+		return nil
+	}
+	_, err := tx.Exec("INSERT INTO contrib_log_destinations(log_id,destination) VALUES(?,?)", id, destination)
+	return err
 }
 
 func completeContribution(tx *sql.Tx, it ContribItem, mappingOutcome string) (int64, error) {
@@ -564,6 +588,13 @@ func (s *ContribStore) CoveredAddRows(covered int64) ([]ContribLogRow, error) {
 }
 
 // SetReason leaves a row mid-send alone: its reason already left with the post.
+func (s *ContribStore) AcknowledgedAddRows(covered int64, destination string) ([]ContribLogRow, error) {
+	return queryAll(context.Background(), s.db, (*ContribLogRow).fields,
+		"SELECT "+contribLogCols+" FROM contrib_log WHERE kind=? AND outcome=? AND committed_at<=? AND id IN "+
+			"(SELECT log_id FROM contrib_log_destinations WHERE destination=?) ORDER BY id",
+		ContribMappingAdd, OutcomeAcknowledged, covered, destination)
+}
+
 func (s *ContribStore) SetReason(id int64, reason string) error {
 	_, err := s.db.Exec(`UPDATE contrib_items SET reason = ? WHERE id = ? AND status IN ('staged','failed')`, reason, id)
 	return err

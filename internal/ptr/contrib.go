@@ -297,6 +297,17 @@ func (e *Engine) trackContribOutcomes() {
 		}
 	}
 	settleCoveredAdds(store, contrib, covered)
+	if rows, err := contrib.AcknowledgedAddRows(covered, e.Address()); err == nil {
+		for _, row := range rows {
+			if present, err := store.HashHasRaw(hex.EncodeToString(row.Hash), row.Tag); err == nil && present {
+				if err := contrib.SetOutcome(row.ID, OutcomeApplied); err != nil {
+					logx.Warnf("recording PTR mapping presence %d: %v", row.ID, err)
+				}
+			}
+		}
+	} else {
+		logx.Warnf("reading acknowledged PTR mappings: %v", err)
+	}
 }
 
 func settleCoveredAdds(store *Store, contrib *ContribStore, covered int64) {

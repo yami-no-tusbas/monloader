@@ -230,7 +230,7 @@ func main() {
 	batchesDone := make(chan struct{})
 	go func() {
 		defer close(batchesDone)
-		srv.RunPTRBatches(batchCtx)
+		srv.RelayNativeBatches(batchCtx)
 	}()
 
 	quit := make(chan os.Signal, 1)

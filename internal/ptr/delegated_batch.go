@@ -57,6 +57,11 @@ func (s *ContribStore) AcceptDelegatedBatch(ctx context.Context, peer string, m 
 		}
 		return tx.Commit()
 	}
+	if m.Version == 2 {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO ptr_native_batches(scope) VALUES(?)", m.Scope); err != nil {
+			return err
+		}
+	}
 	for position, member := range m.Members {
 		body, err := json.Marshal(member)
 		if err != nil {
@@ -110,9 +115,10 @@ func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (
 	rows, err := s.db.QueryContext(ctx, `SELECT i.operation,i.spelling,
 		CASE WHEN c.outcome='applied' THEN 'applied' WHEN a.id IS NOT NULL THEN a.state
 		WHEN j.control='cancelled' AND i.state='pending' THEN 'cancelled' ELSE i.state END,
-		COALESCE(NULLIF(a.diagnostic,''),i.diagnostic),i.ready_at
+		COALESCE(NULLIF(a.diagnostic,''),NULLIF(i.diagnostic,''),CASE WHEN n.scope IS NULL AND a.id IS NULL AND i.state='pending' THEN 'Waiting for new proof after migration' ELSE '' END),i.ready_at
 		FROM ptr_delegated_items i JOIN ptr_delegated_batches j USING(scope)
 		LEFT JOIN contrib_batch_attempts a ON a.id=i.operation
+		LEFT JOIN ptr_native_batches n ON n.scope=i.scope
 		LEFT JOIN ptr_delegated_receipts receipt ON receipt.operation=i.operation
 		LEFT JOIN contrib_log c ON c.id=receipt.log_id
 		WHERE i.scope=? ORDER BY i.position`, scope)

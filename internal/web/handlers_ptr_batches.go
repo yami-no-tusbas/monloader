@@ -7,8 +7,8 @@ import (
 	"github.com/monbooru/monloader/internal/shared/contract"
 )
 
-func (s *Server) RunPTRBatches(ctx context.Context) {
-	s.ptrBatchAPI.RunPTRBatches(ctx)
+func (s *Server) RelayNativeBatches(ctx context.Context) {
+	s.ptrBatchAPI.RelayNativeBatches(ctx)
 }
 
 func (s *Server) ptrBatchesFragment(w http.ResponseWriter, r *http.Request) {

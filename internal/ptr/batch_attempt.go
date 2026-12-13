@@ -133,44 +133,48 @@ func (s *ContribStore) BeginBatchMapping(ctx context.Context, revision int64, a 
 		return errors.New("invalid PTR batch mapping intent")
 	}
 	return s.withRevision(ctx, revision, func(tx *sql.Tx) error {
-		if err := checkDelegatedBatchControl(ctx, tx, a.ID); err != nil {
-			return err
-		}
-		now := time.Now()
-		if a.VerifiedAt.Before(now.Add(-5*time.Minute)) || a.VerifiedAt.After(now.Add(time.Minute)) {
-			return errors.New("mapping attestation expired before recording the send intent")
-		}
-		var reserved bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM contrib_reservations
+		return beginBatchMapping(ctx, tx, a, hash)
+	})
+}
+
+func beginBatchMapping(ctx context.Context, tx *sql.Tx, a BatchMappingAttempt, hash []byte) error {
+	if err := checkDelegatedBatchControl(ctx, tx, a.ID); err != nil {
+		return err
+	}
+	now := time.Now()
+	if a.VerifiedAt.Before(now.Add(-5*time.Minute)) || a.VerifiedAt.After(now.Add(time.Minute)) {
+		return errors.New("mapping attestation expired before recording the send intent")
+	}
+	var reserved bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM contrib_reservations
 			WHERE hash=? AND ideal=? AND expires>?)`, hash, a.Ideal, now.Unix()).Scan(&reserved); err != nil {
-			return err
-		}
-		if reserved {
-			return ErrContribReserved
-		}
-		item, err := tx.ExecContext(ctx, `INSERT INTO contrib_items(kind,tag,hash,origin,status,error,created_at)
+		return err
+	}
+	if reserved {
+		return ErrContribReserved
+	}
+	item, err := tx.ExecContext(ctx, `INSERT INTO contrib_items(kind,tag,hash,origin,status,error,created_at)
 			VALUES(?,?,?,'confirmed PTR batch','uncertain','Remote acceptance is unknown; reconcile before retrying',?)`,
-			ContribMappingAdd, a.Spelling, hash, now.Unix())
-		if err != nil {
-			return err
-		}
-		id, err := item.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO contrib_canonical(hash,ideal,item_id) VALUES(?,?,?)`, hash, a.Ideal, id); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO contrib_emission(item_id,destination,started_at,attempt)
+		ContribMappingAdd, a.Spelling, hash, now.Unix())
+	if err != nil {
+		return err
+	}
+	id, err := item.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO contrib_canonical(hash,ideal,item_id) VALUES(?,?,?)`, hash, a.Ideal, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO contrib_emission(item_id,destination,started_at,attempt)
 			VALUES(?,?,?,?)`, id, a.Target.Repository, now.Unix(), a.ID); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO contrib_batch_attempts
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO contrib_batch_attempts
 			(id,scope,destination,account,hash,md5,spelling,ideal,source,post_id,verified_at,state,item_id,started_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, a.ID, a.Scope, a.Target.Repository, a.Target.Account,
-			hash, a.MD5, a.Spelling, a.Ideal, a.Site, a.PostID, a.VerifiedAt.Unix(), BatchUnknown, id, now.Unix())
-		return err
-	})
+		hash, a.MD5, a.Spelling, a.Ideal, a.Site, a.PostID, a.VerifiedAt.Unix(), BatchUnknown, id, now.Unix())
+	return err
 }
 
 // ResolveBatchMapping stores an observed result. The indeterminate state is
@@ -186,10 +190,11 @@ func (s *ContribStore) ResolveBatchMapping(ctx context.Context, attemptID, state
 	}
 	defer tx.Rollback()
 	var item ContribItem
-	err = tx.QueryRowContext(ctx, `SELECT i.id,i.kind,i.tag,i.hash,i.reason FROM contrib_batch_attempts b
+	var destination string
+	err = tx.QueryRowContext(ctx, `SELECT i.id,i.kind,i.tag,i.hash,i.reason,b.destination FROM contrib_batch_attempts b
 		JOIN contrib_items i ON i.id=b.item_id JOIN contrib_emission e ON e.item_id=i.id AND e.attempt=b.id
 		WHERE b.id=? AND b.state=? AND i.status='uncertain'`, attemptID, BatchUnknown).
-		Scan(&item.ID, &item.Kind, &item.Tag, &item.Hash, &item.Reason)
+		Scan(&item.ID, &item.Kind, &item.Tag, &item.Hash, &item.Reason, &destination)
 	if err != nil {
 		return err
 	}
@@ -197,6 +202,9 @@ func (s *ContribStore) ResolveBatchMapping(ctx context.Context, attemptID, state
 	case BatchAccepted:
 		logID, err := completeContribution(tx, item, OutcomeAcknowledged)
 		if err != nil {
+			return err
+		}
+		if err := rememberContributionDestination(tx, logID, destination); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO ptr_delegated_receipts(operation,log_id) SELECT operation,? FROM ptr_delegated_items WHERE operation=?", logID, attemptID); err != nil {

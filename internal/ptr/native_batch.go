@@ -1,0 +1,132 @@
+package ptr
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/monbooru/monloader/internal/shared/contract"
+)
+
+const nativeBatchSchema = `
+CREATE TABLE IF NOT EXISTS ptr_native_batches (
+ scope TEXT PRIMARY KEY REFERENCES ptr_delegated_batches(scope), accepted_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS ptr_native_blocks (
+ id TEXT PRIMARY KEY, scope TEXT NOT NULL, destination TEXT NOT NULL,
+ account TEXT NOT NULL, started_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ptr_native_block_members (
+ operation TEXT PRIMARY KEY, block_id TEXT NOT NULL REFERENCES ptr_native_blocks(id),
+ position INTEGER NOT NULL, UNIQUE(block_id,position)
+);
+CREATE TABLE IF NOT EXISTS contrib_log_destinations (log_id INTEGER PRIMARY KEY, destination TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS contrib_prune_destination AFTER DELETE ON contrib_log
+ BEGIN DELETE FROM contrib_log_destinations WHERE log_id=OLD.id; END;
+`
+
+func (s *ContribStore) StampNativeAcceptance(ctx context.Context, scope string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE ptr_native_batches SET accepted_at=? WHERE scope=? AND accepted_at=0", time.Now().UnixMilli(), scope)
+	return err
+}
+
+func (s *ContribStore) NativeReadyScopes(ctx context.Context) ([]string, error) {
+	return queryAll(ctx, s.db, func(scope *string) []any { return []any{scope} }, `SELECT b.scope
+		FROM ptr_delegated_batches b JOIN ptr_native_batches n USING(scope)
+		WHERE b.control='active' AND n.accepted_at>0 AND EXISTS(
+		 SELECT 1 FROM ptr_delegated_items i WHERE i.scope=b.scope AND i.state='pending' AND i.ready_at<=?
+		 AND NOT EXISTS(SELECT 1 FROM contrib_batch_attempts a WHERE a.id=i.operation))
+		ORDER BY b.confirmed_at,b.scope`, time.Now().Unix())
+}
+
+type NativeBatchWork struct {
+	Scope, Peer string
+	Target      contract.PTRBatchTarget
+	AcceptedAt  int64
+	Members     []contract.PTRBatchMember
+}
+
+func (s *ContribStore) NativeBatchWork(ctx context.Context, scope string) (NativeBatchWork, error) {
+	w := NativeBatchWork{Scope: scope}
+	var target string
+	err := s.db.QueryRowContext(ctx, `SELECT b.peer,json_extract(b.manifest,'$.target'),n.accepted_at
+		FROM ptr_delegated_batches b JOIN ptr_native_batches n USING(scope)
+		WHERE scope=? AND b.control='active' AND n.accepted_at>0`, scope).Scan(&w.Peer, &target, &w.AcceptedAt)
+	if err != nil {
+		return w, err
+	}
+	if err := json.Unmarshal([]byte(target), &w.Target); err != nil {
+		return w, err
+	}
+	raw, err := queryAll(ctx, s.db, func(v *string) []any { return []any{v} }, `SELECT i.member FROM ptr_delegated_items i
+		WHERE scope=? AND state='pending' AND ready_at<=? AND NOT EXISTS(SELECT 1 FROM contrib_batch_attempts a WHERE a.id=i.operation)
+		ORDER BY i.position LIMIT 300`, scope, time.Now().Unix())
+	if err != nil {
+		return w, err
+	}
+	for _, data := range raw {
+		var m contract.PTRBatchMember
+		if err := json.Unmarshal([]byte(data), &m); err != nil {
+			return w, err
+		}
+		w.Members = append(w.Members, m)
+	}
+	return w, nil
+}
+
+// BeginNativeBlock records the exact membership and each canonical intent
+// in one transaction. A competing processor or a control change rolls all back.
+func (s *ContribStore) BeginNativeBlock(ctx context.Context, revision int64, block string, reqs []contract.PTRBatchMappingRequest) error {
+	if len(reqs) == 0 {
+		return errors.New("empty PTR contribution block")
+	}
+	first := reqs[0]
+	return s.withRevision(ctx, revision, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ptr_native_blocks(id,scope,destination,account,started_at)
+			VALUES(?,?,?,?,?)`, block, first.Scope, first.Target.Repository, first.Target.Account, time.Now().UnixMilli()); err != nil {
+			return err
+		}
+		for pos, req := range reqs {
+			if req.Scope != first.Scope || req.Target != first.Target {
+				return ErrBatchAuthorization
+			}
+			var raw, repository, account string
+			err := tx.QueryRowContext(ctx, `SELECT i.member,json_extract(b.manifest,'$.target.repository'),json_extract(b.manifest,'$.target.account')
+				FROM ptr_delegated_items i JOIN ptr_delegated_batches b USING(scope) JOIN ptr_native_batches n USING(scope)
+				WHERE i.operation=? AND i.scope=? AND b.control='active' AND i.state='pending' AND n.accepted_at>0`,
+				req.Operation, req.Scope).Scan(&raw, &repository, &account)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrDelegatedBatchStopped
+			}
+			if err != nil {
+				return err
+			}
+			var member contract.PTRBatchMember
+			if err := json.Unmarshal([]byte(raw), &member); err != nil {
+				return err
+			}
+			if !member.Matches(req) || req.Target.Repository != repository || req.Target.Account != account ||
+				!member.Evidence.Fresh(time.Now()) || !strings.EqualFold(req.MD5, member.Evidence.MD5) ||
+				!req.VerifiedAt.Equal(member.Evidence.VerifiedAt) {
+				return ErrBatchAuthorization
+			}
+			hash, err := hex.DecodeString(req.SHA256)
+			if err != nil || len(hash) != 32 {
+				return ErrBatchAuthorization
+			}
+			a := BatchMappingAttempt{ID: req.Operation, Scope: req.Scope, Target: req.Target, SHA256: req.SHA256, MD5: req.MD5,
+				Spelling: req.Spelling, Ideal: req.Ideal, Site: req.Site, PostID: req.PostID, VerifiedAt: req.VerifiedAt}
+			if err := beginBatchMapping(ctx, tx, a, hash); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO ptr_native_block_members(operation,block_id,position) VALUES(?,?,?)", req.Operation, block, pos); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

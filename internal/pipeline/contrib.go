@@ -44,6 +44,9 @@ func (p *Processor) processContrib(ctx context.Context, job, snap *queue.Job) er
 		return nil
 	}
 	store := sender.Contrib()
+	if snap.ContribScope != "" {
+		return p.processNativeContrib(ctx, job, sender, store, snap.ContribScope)
+	}
 
 	var items []ptr.ContribItem
 	var err error
@@ -176,6 +179,7 @@ func dropContrib(store *ptr.ContribStore, id int64) {
 }
 
 type contribUpload struct {
+	native *nativeContrib
 	p      *Processor
 	job    *queue.Job
 	sender ContribSender
@@ -225,6 +229,7 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 	}
 	sent = map[string]int{}
 	for i, chunk := range up.chunks {
+		original := chunk
 		if i > 0 && sleep > 0 {
 			select {
 			case <-time.After(sleep):
@@ -245,16 +250,37 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, "could not reserve a send slot: "+err.Error())
 			break
 		}
-		if err := up.prepareEmission(ctx, chunk.items, destination); err != nil {
+		var intentErr error
+		if up.native != nil {
+			chunk, intentErr = up.prepareNativeEmission(ctx, chunk)
+		} else {
+			intentErr = up.prepareEmission(ctx, chunk.items, destination)
+		}
+		if intentErr != nil {
+			err := intentErr
 			failed += up.failRemainder(i, outcome.ErrCodePTRUnavailable, "could not persist send intent: "+err.Error())
 			break
 		}
+		if len(chunk.items) == 0 {
+			if up.native != nil {
+				up.updateNativeJob(i, original, chunk, 0)
+			}
+			continue
+		}
 		if err := ctx.Err(); err != nil {
-			up.rejectChunk(chunk, "job canceled before sending")
+			if up.native != nil {
+				up.finishNative(ctx, chunk, ptr.BatchRejected, "job canceled before sending")
+			} else {
+				up.rejectChunk(chunk, "job canceled before sending")
+			}
 			failed += up.failRemainder(i, outcome.ErrCodeCanceled, "job canceled before sending")
 			return sent, failed, err
 		}
-		if perr := up.sender.PostUpdateTo(ctx, cfg.Address, chunk.update); perr != nil {
+		post := func(ctx context.Context, u *ptr.C2SUpdate) error { return up.sender.PostUpdateTo(ctx, cfg.Address, u) }
+		if up.native != nil {
+			post = up.native.post
+		}
+		if perr := post(ctx, chunk.update); perr != nil {
 			note := "remote acceptance is unknown; reconcile before retrying"
 			if delay := ptr.ContributionCooldown(perr); delay > 0 {
 				cooldownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -265,7 +291,11 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 			}
 			if ptr.CertainContribRejection(perr) {
 				note = perr.Error()
-				up.rejectChunk(chunk, note)
+				if up.native != nil {
+					up.finishNative(ctx, chunk, ptr.BatchRejected, note)
+				} else {
+					up.rejectChunk(chunk, note)
+				}
 			}
 			failed += up.failChunks(i, i+1, outcome.ErrCodePTRUnavailable, note)
 			if i+1 < len(up.chunks) {
@@ -276,7 +306,14 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 			}
 			break
 		}
-		failed += up.commit(i, chunk, sent)
+		if up.native != nil {
+			n := up.finishNative(ctx, chunk, ptr.BatchAccepted, "")
+			failed += n
+			sent[ptr.ContribMappingAdd] += len(chunk.items) - n
+			up.updateNativeJob(i, original, chunk, n)
+		} else {
+			failed += up.commit(i, chunk, sent, destination)
+		}
 	}
 	return sent, failed, nil
 }
@@ -338,10 +375,10 @@ func (up *contribUpload) prepareEmission(ctx context.Context, items []ptr.Contri
 	return up.store.BeginEmission(ctx, revision, items, destination)
 }
 
-func (up *contribUpload) commit(i int, chunk contribChunk, sent map[string]int) (failed int) {
+func (up *contribUpload) commit(i int, chunk contribChunk, sent map[string]int, destination string) (failed int) {
 	for j, it := range chunk.items {
 		k := up.spans[i][0] + j
-		if _, cerr := up.store.Complete(it); cerr != nil {
+		if _, cerr := up.store.CompleteAcknowledged(it, destination); cerr != nil {
 			logx.Warnf("contrib: recording item %d in the ledger: %v", it.ID, cerr)
 			up.job.UpdateItem(k, func(item *queue.Item) {
 				item.Status, item.Outcome = queue.ItemFailed, outcome.Failed
@@ -371,6 +408,15 @@ func (up *contribUpload) failChunks(first, end int, code, reason string) int {
 	failed := 0
 	for _, c := range up.chunks[first:end] {
 		for _, it := range c.items {
+			if up.native != nil {
+				req := up.native.reqs[it.ID]
+				err := up.store.FinishDelegatedBatchItem(context.Background(), req.Operation, "pending", reason, 10*time.Second)
+				if err != nil {
+					logx.Warnf("contrib: saving delegated diagnostic: %v", err)
+				}
+				failed++
+				continue
+			}
 			if ferr := up.store.FailItem(it.ID, reason); ferr != nil {
 				logx.Warnf("contrib: marking item %d failed: %v", it.ID, ferr)
 			}
@@ -503,4 +549,29 @@ func contribSummary(sent map[string]int, droppedKnown, droppedFiltered, failed i
 		line += fmt.Sprintf("; %d failed or awaiting reconciliation", failed)
 	}
 	return line
+}
+
+func (up *contribUpload) updateNativeJob(index int, original, actual contribChunk, persistFailed int) {
+	delivered := map[int64]bool{}
+	for _, item := range actual.items {
+		delivered[item.ID] = true
+	}
+	for i, it := range original.items {
+		if delivered[it.ID] && persistFailed == 0 {
+			k := up.spans[index][0] + i
+			up.job.UpdateItem(k, func(row *queue.Item) { row.Status = queue.ItemDownloaded })
+			up.job.UpdateItem(k, func(row *queue.Item) { row.Status = queue.ItemUploaded })
+		}
+		up.job.UpdateItem(up.spans[index][0]+i, func(row *queue.Item) {
+			switch {
+			case !delivered[it.ID]:
+				row.Status, row.Outcome = queue.ItemSkipped, outcome.Duplicate
+			case persistFailed > 0:
+				row.Status, row.Outcome = queue.ItemFailed, outcome.Failed
+				row.Error = "see PTR batch for the per-mapping acknowledgement"
+			default:
+				row.Status, row.Outcome = queue.ItemDone, outcome.Created
+			}
+		})
+	}
 }

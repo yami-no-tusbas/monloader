@@ -48,3 +48,10 @@ func (c *Client) readDelegatedPTR(ctx context.Context, path string, out any, tim
 	}
 	return json.Unmarshal(body, out)
 }
+
+func (c *Client) PTRNativeReadiness(ctx context.Context, scope string, operations []string) (contract.PTRNativeReadiness, error) {
+	var result contract.PTRNativeReadiness
+	query := url.Values{"operations": {strings.Join(operations, ",")}}
+	err := c.readDelegatedPTR(ctx, "/"+url.PathEscape(scope)+"/native-readiness?"+query.Encode(), &result, 30*time.Second)
+	return result, err
+}

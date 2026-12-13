@@ -115,6 +115,7 @@ type storedJob struct {
 	ListedTo        int       `json:"listed_to,omitempty"`
 	ContribIDs      []int64   `json:"contrib_ids,omitempty"`
 	ContribBacklog  bool      `json:"contrib_backlog,omitempty"`
+	ContribScope    string    `json:"contrib_scope,omitempty"`
 	StatusChangedAt time.Time `json:"status_changed_at"`
 }
 
@@ -143,6 +144,7 @@ func (s *Store) SaveJob(j *Job) error {
 		ListedTo:        j.ListedTo,
 		ContribIDs:      j.ContribIDs,
 		ContribBacklog:  j.ContribBacklog,
+		ContribScope:    j.ContribScope,
 		StatusChangedAt: j.StatusChangedAt,
 	}
 	data, err := json.Marshal(rec)
@@ -235,6 +237,7 @@ func (s *Store) LoadJobs() ([]*Job, error) {
 		st.ListedTo = rec.ListedTo
 		st.ContribIDs = rec.ContribIDs
 		st.ContribBacklog = rec.ContribBacklog
+		st.ContribScope = rec.ContribScope
 		st.StatusChangedAt = rec.StatusChangedAt
 		// Without the stored seq the guard would refuse the reloaded
 		// job's writes.

@@ -14,13 +14,13 @@ func (s *ContribStore) BulkAddStates(ctx context.Context, hash []byte, covered i
 		UNION ALL
 		SELECT tag, CASE
 			WHEN outcome IN (?, ?) THEN 'ineligible'
-			WHEN committed_at > ? AND outcome = ? THEN 'sent'
+			WHEN committed_at > ? AND outcome IN (?,?) THEN 'sent'
 			ELSE 'unknown'
 		END
 		FROM contrib_log WHERE kind = ? AND hash = ?
 		UNION ALL
 		SELECT spelling, 'unknown' FROM contrib_batch_attempts WHERE hash=? AND state=?`,
-		ContribMappingAdd, hash, OutcomeNotTaken, OutcomeRescinded, covered, OutcomeApplied, ContribMappingAdd, hash,
+		ContribMappingAdd, hash, OutcomeNotTaken, OutcomeRescinded, covered, OutcomeApplied, OutcomeAcknowledged, ContribMappingAdd, hash,
 		hash, BatchAccepted)
 	if err != nil {
 		return nil, err
