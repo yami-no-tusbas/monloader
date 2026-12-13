@@ -5,9 +5,10 @@ import "time"
 // SourceEvidence is bound by the confirmed scope and authenticated peer.
 // The SHA-256, post, canonical tag and destination are in its enclosing member.
 type PTRSourceEvidence struct {
-	MD5        string           `json:"md5"`
-	VerifiedAt time.Time        `json:"verified_at"`
-	Original   VerifiedBooruTag `json:"original"`
+	SourceURLDigest string           `json:"source_url_digest,omitempty"`
+	MD5             string           `json:"md5"`
+	VerifiedAt      time.Time        `json:"verified_at"`
+	Original        VerifiedBooruTag `json:"original"`
 }
 
 func (p *PTRSourceEvidence) Fresh(now time.Time) bool {

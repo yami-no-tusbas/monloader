@@ -3,9 +3,10 @@ package contract
 import "time"
 
 type VerifyBooruPostRequest struct {
-	Site   string `json:"site"`
-	PostID string `json:"post_id,omitempty"`
-	MD5    string `json:"md5,omitempty"`
+	Site      string `json:"site"`
+	PostID    string `json:"post_id,omitempty"`
+	MD5       string `json:"md5,omitempty"`
+	SourceURL string `json:"source_url,omitempty"`
 }
 type VerifiedBooruTag struct {
 	Category string `json:"category"`

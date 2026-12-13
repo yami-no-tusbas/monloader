@@ -29,9 +29,23 @@ func (h *Handler) verifyBulkPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.mapper == nil || req.Site == contract.SourcePTR || h.mapper.KindOf(req.Site) != mapping.KindBooru ||
-		(req.PostID == "" && !config.IsHexHash(req.MD5, 32)) ||
-		(req.PostID != "" && (!bulkPostID.MatchString(req.PostID) || req.MD5 != "")) {
-		contract.WriteError(w, 400, errInvalidRequest, "a configured booru and numeric post ID or MD5 are required")
+		(req.PostID != "" && (!bulkPostID.MatchString(req.PostID) || req.MD5 != "")) ||
+		(req.MD5 != "" && !config.IsHexHash(req.MD5, 32)) {
+		writeSourceMetadataError(w, http.StatusBadRequest, contract.SourceLookupUnsupported)
+		return
+	}
+	if req.SourceURL != "" {
+		site, post, conflict := h.mapper.BooruPostReference(req.SourceURL)
+		if conflict || site != "" && (site != req.Site || req.PostID != "" && req.PostID != post) {
+			writeSourceMetadataError(w, http.StatusConflict, contract.SourcePostConflict)
+			return
+		}
+		if post != "" {
+			req.PostID, req.MD5 = post, ""
+		}
+	}
+	if req.PostID == "" && req.MD5 == "" {
+		writeSourceMetadataError(w, http.StatusBadRequest, contract.SourcePostUnidentified)
 		return
 	}
 	url := h.mapper.PostURLFor(req.Site, req.PostID)
@@ -39,18 +53,18 @@ func (h *Handler) verifyBulkPost(w http.ResponseWriter, r *http.Request) {
 		url = h.mapper.LookupURL(req.Site, req.MD5)
 	}
 	if url == "" {
-		contract.WriteError(w, 400, errInvalidRequest, "booru does not support this lookup")
+		writeSourceMetadataError(w, http.StatusBadRequest, contract.SourceLookupUnsupported)
 		return
 	}
 	if _, missing := h.mapper.MissingCredential(req.Site); missing {
-		contract.WriteError(w, 409, "post_unverified", "source credentials unavailable")
+		writeSourceMetadataError(w, http.StatusUnauthorized, contract.SourceMetadataAuth)
 		return
 	}
 	reader, ok := h.runner.(interface {
 		FetchPostItems(context.Context, string) ([]gdl.Item, error)
 	})
 	if !ok {
-		contract.WriteError(w, 503, "post_unverified", "metadata reader unavailable")
+		writeSourceMetadataError(w, http.StatusServiceUnavailable, contract.SourceMetadataUnavailable)
 		return
 	}
 	release, err := h.acquireBulkSite(r.Context(), req.Site)
@@ -63,8 +77,8 @@ func (h *Handler) verifyBulkPost(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := reader.FetchPostItems(r.Context(), url)
 	if err != nil {
-		var coded *outcome.CodedError
-		if errors.As(err, &coded) && coded.Code == outcome.ErrCodeRateLimited {
+		status, code := sourceMetadataFailure(err)
+		if code == contract.SourceMetadataRateLimit {
 			// gallery-dl surfaces the rate-limit status without HTTP headers.
 			// Keep a cooldown across simulations in addition to its own pacing.
 			h.bulkMu.Lock()
@@ -86,17 +100,68 @@ func (h *Handler) verifyBulkPost(w http.ResponseWriter, r *http.Request) {
 			h.bulkPostCoolingDown(w, r.Context(), req.Site)
 			return
 		}
-		contract.WriteError(w, 502, "post_unverified", "cannot read post metadata")
+		writeSourceMetadataError(w, status, code)
 		return
 	}
 	verified, err := verifiedBulkMetadata(req, items)
 	if err != nil {
-		contract.WriteError(w, 409, "post_unverified", err.Error())
+		var failure sourceMetadataProofError
+		if errors.As(err, &failure) {
+			logx.Infof("PTR source metadata: status=%d reason=%s", failure.status, failure.code)
+			contract.WriteError(w, failure.status, failure.code, failure.message)
+		} else {
+			writeSourceMetadataError(w, http.StatusBadGateway, contract.SourceMetadataIncompatible)
+		}
 		return
 	}
 	verified.VerifiedAt = time.Now().UTC()
 	contract.WriteJSON(w, 200, verified)
 }
+
+func writeSourceMetadataError(w http.ResponseWriter, status int, code string) {
+	logx.Infof("PTR source metadata: status=%d reason=%s", status, code)
+	contract.WriteError(w, status, code, contract.SourceMetadataNote(code))
+}
+
+func sourceMetadataFailure(err error) (int, string) {
+	status := gdl.MetadataHTTPStatus(err)
+	switch status {
+	case http.StatusUnauthorized:
+		return status, contract.SourceMetadataAuth
+	case http.StatusForbidden:
+		return status, contract.SourceMetadataPermission
+	case http.StatusNotFound, http.StatusGone:
+		return status, contract.SourcePostUnavailable
+	case http.StatusTooManyRequests:
+		return status, contract.SourceMetadataRateLimit
+	case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return status, contract.SourceMetadataUnavailable
+	}
+	if status != 0 {
+		return status, contract.SourceMetadataHTTP
+	}
+	var coded *outcome.CodedError
+	if errors.As(err, &coded) {
+		switch coded.Code {
+		case outcome.ErrCodeAuthRequired:
+			return http.StatusUnauthorized, contract.SourceMetadataAuth
+		case outcome.ErrCodeBlocked:
+			return http.StatusForbidden, contract.SourceMetadataPermission
+		case outcome.ErrCodeRateLimited:
+			return http.StatusTooManyRequests, contract.SourceMetadataRateLimit
+		case outcome.ErrCodeNetworkUnreachable:
+			return http.StatusBadGateway, contract.SourceMetadataNetwork
+		}
+	}
+	return http.StatusBadGateway, contract.SourceMetadataUnavailable
+}
+
+type sourceMetadataProofError struct {
+	status        int
+	code, message string
+}
+
+func (e sourceMetadataProofError) Error() string { return e.message }
 
 func (h *Handler) acquireBulkSite(ctx context.Context, site string) (func(), error) {
 	h.bulkMu.Lock()
@@ -128,7 +193,7 @@ func (h *Handler) bulkPostCoolingDown(w http.ResponseWriter, ctx context.Context
 		if store := h.ptr.Contrib(); store != nil {
 			durable, err := store.ContributionDelay(ctx, "source:"+site)
 			if err != nil {
-				contract.WriteError(w, 503, "post_unverified", "source cooldown unavailable")
+				writeSourceMetadataError(w, http.StatusServiceUnavailable, contract.SourceMetadataUnavailable)
 				return true
 			}
 			wait = max(wait, durable)
@@ -138,7 +203,7 @@ func (h *Handler) bulkPostCoolingDown(w http.ResponseWriter, ctx context.Context
 		return false
 	}
 	w.Header().Set("Retry-After", strconv.FormatInt(int64((wait+time.Second-1)/time.Second), 10))
-	contract.WriteError(w, 429, outcome.ErrCodeRateLimited, "source rate limited the metadata request")
+	writeSourceMetadataError(w, http.StatusTooManyRequests, contract.SourceMetadataRateLimit)
 	return true
 }
 
@@ -146,7 +211,9 @@ func verifiedBulkMetadata(req contract.VerifyBooruPostRequest, items []gdl.Item)
 	out := contract.VerifyBooruPostResponse{PostID: req.PostID}
 	seen := map[string][]contract.VerifiedBooruTag{}
 	unverified := func(reason string) (contract.VerifyBooruPostResponse, error) {
-		return contract.VerifyBooruPostResponse{}, errors.New(reason)
+		return contract.VerifyBooruPostResponse{}, sourceMetadataProofError{
+			status: http.StatusConflict, code: contract.SourceMetadataIncompatible, message: reason,
+		}
 	}
 	for _, item := range items {
 		meta := item.Meta
@@ -182,7 +249,19 @@ func verifiedBulkMetadata(req contract.VerifyBooruPostRequest, items []gdl.Item)
 		}
 	}
 	if len(out.Files) == 0 {
-		return unverified("post has no file with a declared digest and categorized tags")
+		if len(items) == 0 {
+			return contract.VerifyBooruPostResponse{}, sourceMetadataProofError{
+				status: http.StatusNotFound, code: contract.SourcePostUnavailable, message: contract.SourceMetadataNote(contract.SourcePostUnavailable),
+			}
+		}
+		if req.MD5 != "" && len(seen) == 0 {
+			return contract.VerifyBooruPostResponse{}, sourceMetadataProofError{
+				status: http.StatusNotFound, code: contract.SourcePostUnidentified, message: contract.SourceMetadataNote(contract.SourcePostUnidentified),
+			}
+		}
+		return contract.VerifyBooruPostResponse{}, sourceMetadataProofError{
+			status: http.StatusConflict, code: contract.SourceMetadataIncomplete, message: "post has no file with a declared digest and categorized tags",
+		}
 	}
 	return out, nil
 }
