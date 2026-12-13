@@ -3,6 +3,7 @@ package contrib
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ func TestBatchSendDistinguishesReceiptRefusalPresenceAndLostReply(t *testing.T) 
 		{"refused", ptr.BatchRejected, true},
 		{"present", ptr.BatchPresent, true},
 		{"lost_reply", ptr.BatchUnknown, false},
-		{"throttled", ptr.BatchUnknown, true},
+		{"throttled", ptr.BatchUnknown, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := tc.state
@@ -72,7 +73,13 @@ func TestBatchSendDistinguishesReceiptRefusalPresenceAndLostReply(t *testing.T) 
 			if err != nil || len(scopes) != 0 {
 				t.Fatalf("settled or ambiguous operation scheduled %+v, %v", scopes, err)
 			}
-			if state == ptr.BatchUnknown && ptr.CertainContribRejection(errors.New("lost acknowledgement")) {
+			if tc.name == "throttled" {
+				throttle := &ptr.ServerError{Status: http.StatusTooManyRequests}
+				if ptr.CertainContribRejection(throttle) || ptr.ContributionCooldown(throttle) <= 0 {
+					t.Fatal("HTTP 429 must postpone the next slot without settling the block")
+				}
+			}
+			if tc.name == "lost_reply" && ptr.CertainContribRejection(errors.New("lost acknowledgement")) {
 				t.Fatal("transport error classified as refusal")
 			}
 		})
