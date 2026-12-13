@@ -499,6 +499,7 @@ func (h *Handler) endpoints() []endpoint {
 			Summary: "Read declared file digests and original categorized tags of a booru post", OperationID: "verifyBulkPost",
 			Request: &reqBody{Required: []string{"site"}, Props: []prop{
 				{Name: "site", Type: "string"}, {Name: "post_id", Type: "string"}, {Name: "md5", Type: "string"},
+				{Name: "source_url", Type: "string", Description: "Stored post reference. The verifier only uses it to resolve or check a post ID."},
 			}},
 			Responses: []response{
 				{Status: "200", Description: "Post metadata grouped by file digest", Props: []prop{
@@ -511,9 +512,13 @@ func (h *Handler) endpoints() []endpoint {
 					}}},
 				}},
 				{Status: "400", Description: "Invalid booru or lookup key", Ref: "Error"},
-				{Status: "409", Description: "Post metadata could not identify the mapping", Ref: "Error"},
+				{Status: "401", Description: "Peer or booru authentication required", Ref: "Error"},
+				{Status: "403", Description: "Peer or booru permission denied", Ref: "Error"},
+				{Status: "404", Description: "Post could not be located or is unavailable", Ref: "Error"},
+				{Status: "409", Description: "Conflicting post references or incompatible or incomplete metadata", Ref: "Error"},
 				{Status: "429", Description: "Source limits metadata reads", Ref: "Error"},
-				{Status: "502", Description: "Post metadata could not be read", Ref: "Error"},
+				{Status: "500", Description: "HTTP error from the booru", Ref: "Error"},
+				{Status: "502", Description: "Network or metadata reader error", Ref: "Error"},
 				{Status: "503", Description: "Metadata reader unavailable", Ref: "Error"},
 			},
 			Handler: h.verifyBulkPost,
