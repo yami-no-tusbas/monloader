@@ -12,8 +12,19 @@ import (
 )
 
 func TestBatchSendDistinguishesReceiptRefusalPresenceAndLostReply(t *testing.T) {
-	for _, state := range []string{ptr.BatchAccepted, ptr.BatchRejected, ptr.BatchPresent, ptr.BatchUnknown} {
-		t.Run(state, func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   string
+		resolve bool
+	}{
+		{"acknowledged", ptr.BatchAccepted, true},
+		{"refused", ptr.BatchRejected, true},
+		{"present", ptr.BatchPresent, true},
+		{"lost_reply", ptr.BatchUnknown, false},
+		{"throttled", ptr.BatchUnknown, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := tc.state
 			ctx := context.Background()
 			store, err := ptr.OpenContribStore(t.TempDir())
 			if err != nil {
@@ -48,7 +59,7 @@ func TestBatchSendDistinguishesReceiptRefusalPresenceAndLostReply(t *testing.T) 
 				if err := store.BeginNativeBlock(ctx, revision, "block", []contract.PTRBatchMappingRequest{req}); err != nil {
 					t.Fatal(err)
 				}
-				if state != ptr.BatchUnknown {
+				if tc.resolve {
 					if err := store.ResolveBatchMapping(ctx, m.Operation, state, "test outcome"); err != nil {
 						t.Fatal(err)
 					}

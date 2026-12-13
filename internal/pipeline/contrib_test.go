@@ -310,7 +310,7 @@ func TestContribRescindReadsRescindedOnceThePetitionIsSent(t *testing.T) {
 			store := newContribStore(t)
 			add, _, _ := store.Stage(ptr.ContribItem{Kind: ptr.ContribMappingAdd, Tag: "a tag", Hash: hashN(0xaa)})
 			claimed, _ := store.ClaimIDs([]int64{add})
-			logID, err := store.Complete(claimed[0])
+			logID, err := store.CompleteAcknowledged(claimed[0], "https://ptr.fixture.invalid")
 			if err != nil {
 				t.Fatal(err)
 			}
