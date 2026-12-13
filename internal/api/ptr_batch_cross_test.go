@@ -103,7 +103,10 @@ func TestP3CrossAppPeer(t *testing.T) {
 	q := queue.New(processor, 1, 100)
 	q.Start()
 	defer q.Close()
-	h := New(q, nil, nil, provider, nil, "test", nil, peer, Host{Monbooru: callback})
+	pairUnavailable := http.NotFound
+	h := New(q, nil, nil, provider, nil, "test", nil, peer, Host{Monbooru: callback,
+		Pair: PairHandlers{Request: pairUnavailable, Status: pairUnavailable, Teardown: pairUnavailable},
+	})
 	mux := http.NewServeMux()
 	h.Mount(mux)
 	server := httptest.NewServer(mux)
