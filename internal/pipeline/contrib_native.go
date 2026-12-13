@@ -22,6 +22,7 @@ type nativeContrib struct {
 	acceptedAt                        int64
 	renewable                         bool
 	blocked, expired, excluded, known int
+	rejected, indeterminate           int
 	reqs                              map[int64]contract.PTRBatchMappingRequest
 	service                           contrib.BatchSender
 	post                              func(context.Context, *ptr.C2SUpdate) error
@@ -121,14 +122,23 @@ func (p *Processor) processNativeContrib(ctx context.Context, job *queue.Job, se
 	up.native = native
 	sent, failed, err := up.run(ctx)
 	if err == nil {
+		operations := make([]string, 0, len(native.reqs))
+		for _, req := range native.reqs {
+			operations = append(operations, req.Operation)
+		}
+		rejected, indeterminate, countErr := store.NativeRemoteOutcomes(ctx, operations)
+		if countErr == nil {
+			native.rejected, native.indeterminate = rejected, indeterminate
+			failed = max(0, failed-rejected-indeterminate)
+		}
 		setNativeSummary(job, native, sent[ptr.ContribMappingAdd], failed)
 	}
 	return err
 }
 
 func setNativeSummary(job *queue.Job, n *nativeContrib, accepted, unresolved int) {
-	job.SetNote(fmt.Sprintf("%d acknowledged · %d already known · %d excluded · %d waiting for source verification (%d expired) · %d interrupted or unresolved",
-		accepted, n.known, n.excluded, n.blocked, n.expired, unresolved))
+	job.SetNote(fmt.Sprintf("%d acknowledged · %d already known · %d excluded · %d waiting for source verification (%d expired) · %d rejected · %d indeterminate · %d other failures",
+		accepted, n.known, n.excluded, n.blocked, n.expired, n.rejected, n.indeterminate, unresolved))
 	if accepted == 0 && n.blocked > 0 {
 		job.Fail(outcome.ErrCodePTRUnavailable, "Source verification incomplete", time.Now())
 	}

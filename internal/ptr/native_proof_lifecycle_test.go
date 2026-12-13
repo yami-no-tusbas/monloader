@@ -89,6 +89,11 @@ func TestNative07RenewalBindsExactMemberAndRetainsUncertainty(t *testing.T) {
 		if ready, err := s.NativeScopeReady(t.Context(), m.Scope); err != nil || ready {
 			t.Fatal("uncertain operation requeued")
 		}
+		rejected, unknown, err := s.NativeRemoteOutcomes(t.Context(), []string{item.Operation})
+		if err != nil || rejected != 0 || unknown != 1 {
+			t.Fatalf("wrong job counts: %d refused, %d unknown, %v", rejected, unknown, err)
+		}
+
 	})
 }
 

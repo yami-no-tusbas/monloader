@@ -264,3 +264,17 @@ func (s *ContribStore) NativeBlockedCount(ctx context.Context, scope string) (in
 		scope, contract.PTRProofBlocked).Scan(&n)
 	return n, err
 }
+
+// NativeRemoteOutcomes derives the job's report from durable attempts, so a
+// known refusal and an acknowledgement lost after sending remain distinct.
+func (s *ContribStore) NativeRemoteOutcomes(ctx context.Context, operations []string) (rejected, indeterminate int, err error) {
+	raw, err := json.Marshal(operations)
+	if err != nil {
+		return 0, 0, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT
+		coalesce(sum(a.state=?),0), coalesce(sum(a.state=?),0)
+		FROM json_each(?) op JOIN contrib_batch_attempts a ON a.id=op.value`,
+		BatchRejected, BatchUnknown, string(raw)).Scan(&rejected, &indeterminate)
+	return
+}
