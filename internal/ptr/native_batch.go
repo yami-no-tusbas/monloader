@@ -130,3 +130,13 @@ func (s *ContribStore) BeginNativeBlock(ctx context.Context, revision int64, blo
 		return nil
 	})
 }
+
+// Only process-local activity is labelled sending. After a restart the
+// persisted remote uncertainty is shown without recovering a live claim.
+func (s *ContribStore) MarkNativeSending(operation string, sending bool) {
+	if sending {
+		s.sendingNative.Store(operation, true)
+	} else {
+		s.sendingNative.Delete(operation)
+	}
+}

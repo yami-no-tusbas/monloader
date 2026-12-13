@@ -15,6 +15,7 @@ import (
 	"github.com/monbooru/monloader/internal/shared/logx"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -34,6 +35,12 @@ func (h *Handler) pairedBatchToken(w http.ResponseWriter, r *http.Request) strin
 }
 
 func validBatchManifest(m contract.PTRBatchManifest, scope string) bool {
+	repo, err := url.Parse(m.Target.Repository)
+	if err != nil || repo.Hostname() == "" || (repo.Scheme != "https" && repo.Scheme != "http") ||
+		repo.User != nil || repo.RawQuery != "" || repo.Fragment != "" || repo.ForceQuery ||
+		(m.Version != 0 && m.Version != 2) {
+		return false
+	}
 	if m.Scope != scope || m.JobID <= 0 || m.ConfirmedAt <= 0 || !contrib.ValidHash(m.Target.Account) ||
 		m.Target.Repository == "" || len(m.Members) == 0 {
 		return false
@@ -97,6 +104,7 @@ func (h *Handler) ptrAcceptBatch(w http.ResponseWriter, r *http.Request) {
 		contract.WriteError(w, 503, errPTRUnavailable, "paired MonBooru unavailable")
 		return
 	}
+	readStart := time.Now()
 	manifest, err := peer.PTRBatchManifest(r.Context(), req.Scope)
 	if errors.Is(err, monbooru.ErrPTRBatchUnauthorized) {
 		contract.WriteError(w, 403, "ptr_batch_unauthorized", "no confirmed batch at the paired MonBooru")
@@ -110,6 +118,8 @@ func (h *Handler) ptrAcceptBatch(w http.ResponseWriter, r *http.Request) {
 		contract.WriteError(w, 403, "ptr_batch_unauthorized", "invalid confirmed manifest")
 		return
 	}
+	readDuration := time.Since(readStart)
+	persistStart := time.Now()
 	err = store.AcceptDelegatedBatch(r.Context(), owner, manifest)
 	if errors.Is(err, ptr.ErrBatchAuthorization) {
 		contract.WriteError(w, 403, "ptr_batch_unauthorized", "previously accepted scope cannot be changed")
@@ -123,6 +133,7 @@ func (h *Handler) ptrAcceptBatch(w http.ResponseWriter, r *http.Request) {
 		contract.WriteError(w, 503, errPTRUnavailable, "batch acceptance unavailable")
 		return
 	}
+	logx.Infof("PTR lot %s: %d mappings, manifeste %s, persistance %s", manifest.Scope, len(manifest.Members), readDuration, time.Since(persistStart))
 	if manifest.Version == 2 && h.queue != nil {
 		h.queue.EnsureNativeContrib(req.Scope)
 	}

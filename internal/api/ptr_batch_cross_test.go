@@ -15,7 +15,9 @@ import (
 
 	"github.com/monbooru/monloader/internal/config"
 	"github.com/monbooru/monloader/internal/monbooru"
+	"github.com/monbooru/monloader/internal/pipeline"
 	"github.com/monbooru/monloader/internal/ptr"
+	"github.com/monbooru/monloader/internal/queue"
 	"github.com/monbooru/monloader/internal/shared/contract"
 )
 
@@ -76,6 +78,9 @@ func (p *p3CrossPTR) PrepareBatchSender(context.Context, contract.PTRBatchTarget
 	}, nil
 }
 
+func (p *p3CrossPTR) RefreshTagFilter(context.Context) (*ptr.TagFilter, error)   { return nil, nil }
+func (p *p3CrossPTR) PostUpdateTo(context.Context, string, *ptr.C2SUpdate) error { return nil }
+
 // TestP3CrossAppPeer hosts the real MonLoader API on loopback for the
 // MonBooru integration test. Only account and upstream PTR I/O are simulated.
 func TestP3CrossAppPeer(t *testing.T) {
@@ -93,12 +98,16 @@ func TestP3CrossAppPeer(t *testing.T) {
 	cfg := testCfg("sim")
 	cfg.Auth.Tokens[0].Paired = contract.AppMonbooru
 	callback := crossBatchPeer(t, control, cfg)
-	batchCtx, stopBatches := context.WithCancel(context.Background())
-	worker := New(nil, nil, nil, config.NewProvider(cfg), nil, "", nil, peer, Host{Monbooru: callback})
-	workerDone := make(chan struct{})
-	go func() { defer close(workerDone); worker.RunPTRBatches(batchCtx) }()
-	defer func() { stopBatches(); <-workerDone }()
-	server, _ := serveFull(t, cfg, peer, fakeProc{}, callback)
+	provider := config.NewProvider(cfg)
+	processor := pipeline.New(nil, nil, callback, provider, "", nil, peer, nil)
+	q := queue.New(processor, 1, 100)
+	q.Start()
+	defer q.Close()
+	h := New(q, nil, nil, provider, nil, "test", nil, peer, Host{Monbooru: callback})
+	mux := http.NewServeMux()
+	h.Mount(mux)
+	server := httptest.NewServer(mux)
+	defer server.Close()
 	if err := os.WriteFile(filepath.Join(control, "url"), []byte(server.URL), 0600); err != nil {
 		t.Fatal(err)
 	}

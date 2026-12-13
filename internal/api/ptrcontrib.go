@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"github.com/monbooru/monloader/internal/shared/logx"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/monbooru/monloader/internal/contrib"
 	"github.com/monbooru/monloader/internal/ptr"
@@ -104,7 +106,9 @@ func (h *Handler) ptrContribStage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	stageStart := time.Now()
 	results, accepted := contrib.StageAll(h.ptr, store, body.Items, body.Origin)
+	logx.Infof("PTR manuel: %d mappings et opérations, staging %s", len(accepted), time.Since(stageStart))
 	resp := contract.ContribResponse{Results: results}
 	status := http.StatusOK
 	if commit && len(accepted) > 0 && r.Context().Err() == nil {

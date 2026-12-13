@@ -7,15 +7,16 @@ type PTRBatchTransfer struct {
 }
 
 type PTRBatchMember struct {
-	Evidence  *PTRSourceEvidence `json:"evidence,omitempty"`
-	Operation string             `json:"operation"`
-	ImageID   int64              `json:"image_id"`
-	SHA256    string             `json:"sha256"`
-	LocalTag  string             `json:"local_tag"`
-	Spelling  string             `json:"spelling"`
-	Ideal     string             `json:"ideal"`
-	Site      string             `json:"site"`
-	PostID    string             `json:"post_id"`
+	Preparation string             `json:"preparation,omitempty"`
+	Evidence    *PTRSourceEvidence `json:"evidence,omitempty"`
+	Operation   string             `json:"operation"`
+	ImageID     int64              `json:"image_id"`
+	SHA256      string             `json:"sha256"`
+	LocalTag    string             `json:"local_tag"`
+	Spelling    string             `json:"spelling"`
+	Ideal       string             `json:"ideal"`
+	Site        string             `json:"site"`
+	PostID      string             `json:"post_id"`
 }
 
 type PTRBatchManifest struct {

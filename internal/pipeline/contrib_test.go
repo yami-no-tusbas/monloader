@@ -304,7 +304,7 @@ func TestContribRescindReadsRescindedOnceThePetitionIsSent(t *testing.T) {
 		want    string
 	}{
 		{"sent", nil, ptr.OutcomeRescinded},
-		{"failed", errors.New("connection refused"), ptr.OutcomeApplied},
+		{"failed", errors.New("connection refused"), ptr.OutcomeAcknowledged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newContribStore(t)

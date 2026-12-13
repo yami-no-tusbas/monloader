@@ -333,3 +333,15 @@ func settleCoveredAdds(store *Store, contrib *ContribStore, covered int64) {
 		}
 	}
 }
+
+// BindContributionTransport keeps a job on the credentials used for its
+// checks, even if the account is changed while the native job is waiting.
+func (e *Engine) BindContributionTransport(destination string) func(context.Context, *C2SUpdate) error {
+	identity := e.client.contribIdentity()
+	return func(ctx context.Context, u *C2SUpdate) error {
+		if identity.address != destination || e.client.contribIdentity() != identity || identity.accessKey != e.AccessKey() {
+			return ErrContribDestinationChanged
+		}
+		return e.client.postUpdateAs(ctx, identity, u)
+	}
+}

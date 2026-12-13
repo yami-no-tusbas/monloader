@@ -42,7 +42,7 @@ func (s *Server) ptrBatchControl(w http.ResponseWriter, r *http.Request) {
 func ptrBatchRemaining(t contract.PTRBatchTask) int {
 	n := 0
 	for _, i := range t.Items {
-		if i.State == "pending" {
+		if i.State == "pending" || i.State == "sending" {
 			n++
 		}
 	}

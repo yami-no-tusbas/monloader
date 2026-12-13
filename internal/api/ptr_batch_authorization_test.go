@@ -71,7 +71,7 @@ func TestPTRBatchRejectsExpansionAndReusesOnlyConfirmedOperations(t *testing.T) 
 			t.Fatalf("got %d %+v, want %d %q", resp.StatusCode, out, want, state)
 		}
 	}
-	send(a, 200, "acknowledged")
+	send(a, 403, "")
 	for name, mutate := range map[string]func(*contract.PTRBatchMappingRequest){
 		"extra mapping": func(r *contract.PTRBatchMappingRequest) {
 			r.Operation = strings.Repeat("7", 64)
@@ -91,7 +91,7 @@ func TestPTRBatchRejectsExpansionAndReusesOnlyConfirmedOperations(t *testing.T) 
 			in := a
 			mutate(&in)
 			send(in, 403, "")
-			if peer.prepared.Load() != 1 || peer.posts.Load() != 1 {
+			if peer.prepared.Load() != 0 || peer.posts.Load() != 0 {
 				t.Fatal("an unauthorized mapping reached the PTR")
 			}
 		})
@@ -119,9 +119,9 @@ func TestPTRBatchRejectsExpansionAndReusesOnlyConfirmedOperations(t *testing.T) 
 	}
 	peer.contrib = store
 	server = serve()
-	send(b, 200, "acknowledged")
-	send(b, 200, "acknowledged")
-	if peer.posts.Load() != 2 {
-		t.Fatalf("expected two authorized sends total, got %d", peer.posts.Load())
+	send(b, 403, "")
+	send(b, 403, "")
+	if peer.posts.Load() != 0 {
+		t.Fatalf("legacy endpoint emitted requests, got %d", peer.posts.Load())
 	}
 }

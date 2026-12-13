@@ -503,7 +503,7 @@ func (s *Server) ptrContribData(r *http.Request, retryErr string) ptrContribView
 			h := contribItemView(mbBase, row.ID, row.Kind, row.Tag, row.Tag2, row.Hash)
 			h.Sent = time.Unix(row.CommittedAt, 0).In(time.Local).Format("01-02 15:04")
 			h.Outcome = contribOutcomeLabel(row.Outcome, row.CommittedAt)
-			h.Rescindable = row.Kind == ptr.ContribMappingAdd && row.Outcome == ptr.OutcomeApplied
+			h.Rescindable = row.Kind == ptr.ContribMappingAdd && (row.Outcome == ptr.OutcomeApplied || row.Outcome == ptr.OutcomeAcknowledged)
 			v.History = append(v.History, h)
 		}
 	}

@@ -67,8 +67,19 @@ func (s *ContribStore) AcceptDelegatedBatch(ctx context.Context, peer string, m 
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ptr_delegated_items(operation,scope,position,member,spelling)
-			VALUES(?,?,?,?,?)`, member.Operation, m.Scope, position, string(body), member.Spelling); err != nil {
+		state, diagnostic := "pending", ""
+		switch member.Preparation {
+		case "changed":
+			state, diagnostic = "excluded", "Local file changed before durable acceptance"
+		case "revoked":
+			state, diagnostic = "excluded", "Source association revoked before durable acceptance"
+		case "missing":
+			diagnostic = "File missing before durable acceptance"
+		case "missing_or_expired_proof":
+			diagnostic = "Fresh proof missing at transfer"
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ptr_delegated_items(operation,scope,position,member,spelling,state,diagnostic)
+			VALUES(?,?,?,?,?,?,?)`, member.Operation, m.Scope, position, string(body), member.Spelling, state, diagnostic); err != nil {
 			return err
 		}
 	}
@@ -130,6 +141,9 @@ func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (
 		var item contract.PTRBatchTaskItem
 		if err := rows.Scan(&item.Operation, &item.Spelling, &item.State, &item.Diagnostic, &item.ReadyAt); err != nil {
 			return task, err
+		}
+		if _, active := s.sendingNative.Load(item.Operation); active && item.State == BatchUnknown {
+			item.State = "sending"
 		}
 		task.Items = append(task.Items, item)
 	}

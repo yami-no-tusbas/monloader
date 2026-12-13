@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/monbooru/monloader/internal/shared/contract"
@@ -17,7 +18,8 @@ import (
 // ContribStore's staged rows are operator intent, not a rebuildable
 // cache: they outlive a failed or interrupted send.
 type ContribStore struct {
-	db *sql.DB
+	sendingNative sync.Map
+	db            *sql.DB
 }
 
 const contribFile = "contrib.sqlite"
@@ -370,8 +372,8 @@ func completeContribution(tx *sql.Tx, it ContribItem, mappingOutcome string) (in
 	}
 	if it.Kind == ContribMappingPetition {
 		if _, err := tx.Exec(
-			`UPDATE contrib_log SET outcome = ?, outcome_at = ? WHERE kind = ? AND tag = ? AND hash = ? AND outcome = ?`,
-			OutcomeRescinded, time.Now().Unix(), ContribMappingAdd, it.Tag, it.Hash, OutcomeApplied,
+			`UPDATE contrib_log SET outcome = ?, outcome_at = ? WHERE kind = ? AND tag = ? AND hash = ? AND outcome IN (?,?)`,
+			OutcomeRescinded, time.Now().Unix(), ContribMappingAdd, it.Tag, it.Hash, OutcomeApplied, OutcomeAcknowledged,
 		); err != nil {
 			return 0, err
 		}

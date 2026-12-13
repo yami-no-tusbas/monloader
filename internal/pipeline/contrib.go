@@ -83,6 +83,12 @@ func (p *Processor) processContrib(ctx context.Context, job, snap *queue.Job) er
 		failAll(outcome.ErrCodePTRSyncing, "the ptr index is not fully synced yet")
 		return nil
 	}
+	var boundTransport func(context.Context, *ptr.C2SUpdate) error
+	if binder, ok := sender.(interface {
+		BindContributionTransport(string) func(context.Context, *ptr.C2SUpdate) error
+	}); ok {
+		boundTransport = binder.BindContributionTransport(p.cfg.Current().PTR.Address)
+	}
 	acc, err := sender.RefreshAccount(ctx)
 	if err != nil {
 		// A cancel reads as canceled, but the claimed rows are still
@@ -134,6 +140,7 @@ func (p *Processor) processContrib(ctx context.Context, job, snap *queue.Job) er
 	}
 
 	up := p.newContribUpload(job, sender, store, packContribChunks(survivors), denied)
+	up.boundPost = boundTransport
 	sent, failedCount, uerr := up.run(ctx)
 	if perr := store.PruneLog(); perr != nil {
 		logx.Warnf("contrib: pruning the ledger: %v", perr)
@@ -179,12 +186,13 @@ func dropContrib(store *ptr.ContribStore, id int64) {
 }
 
 type contribUpload struct {
-	native *nativeContrib
-	p      *Processor
-	job    *queue.Job
-	sender ContribSender
-	store  *ptr.ContribStore
-	chunks []contribChunk
+	boundPost func(context.Context, *ptr.C2SUpdate) error
+	native    *nativeContrib
+	p         *Processor
+	job       *queue.Job
+	sender    ContribSender
+	store     *ptr.ContribStore
+	chunks    []contribChunk
 	// spans[ci] is the [start, end) range of queue items chunk ci owns.
 	spans [][2]int
 }
@@ -277,10 +285,24 @@ func (up *contribUpload) run(ctx context.Context) (sent map[string]int, failed i
 			return sent, failed, err
 		}
 		post := func(ctx context.Context, u *ptr.C2SUpdate) error { return up.sender.PostUpdateTo(ctx, cfg.Address, u) }
+		if up.boundPost != nil {
+			post = up.boundPost
+		}
 		if up.native != nil {
 			post = up.native.post
 		}
-		if perr := post(ctx, chunk.update); perr != nil {
+		if up.native != nil {
+			for _, item := range chunk.items {
+				up.store.MarkNativeSending(up.native.reqs[item.ID].Operation, true)
+			}
+		}
+		perr := post(ctx, chunk.update)
+		if up.native != nil {
+			for _, item := range chunk.items {
+				up.store.MarkNativeSending(up.native.reqs[item.ID].Operation, false)
+			}
+		}
+		if perr != nil {
 			note := "remote acceptance is unknown; reconcile before retrying"
 			if delay := ptr.ContributionCooldown(perr); delay > 0 {
 				cooldownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
