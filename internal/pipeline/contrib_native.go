@@ -6,26 +6,31 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/monbooru/monloader/internal/contrib"
+	"github.com/monbooru/monloader/internal/outcome"
 	"github.com/monbooru/monloader/internal/ptr"
 	"github.com/monbooru/monloader/internal/queue"
 	"github.com/monbooru/monloader/internal/shared/contract"
 )
 
 type nativeContrib struct {
-	acceptedAt int64
-	reqs       map[int64]contract.PTRBatchMappingRequest
-	service    contrib.BatchSender
-	post       func(context.Context, *ptr.C2SUpdate) error
+	acceptedAt                        int64
+	renewable                         bool
+	blocked, expired, excluded, known int
+	reqs                              map[int64]contract.PTRBatchMappingRequest
+	service                           contrib.BatchSender
+	post                              func(context.Context, *ptr.C2SUpdate) error
 }
 
 func (p *Processor) processNativeContrib(ctx context.Context, job *queue.Job, sender ContribSender, store *ptr.ContribStore, scope string) error {
 	work, err := store.NativeBatchWork(ctx, scope)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && len(work.Members) == 0 {
+		job.SetNote("No mapping ready to process")
 		return nil
 	}
 	if err != nil {
@@ -37,10 +42,12 @@ func (p *Processor) processNativeContrib(ctx context.Context, job *queue.Job, se
 	}
 	deferMembers := func(reason string) error {
 		for _, m := range work.Members {
-			if err := store.FinishDelegatedBatchItem(ctx, m.Operation, "pending", reason, 15*time.Second); err != nil {
+			if err := store.RecordNativeCheck(ctx, m.Operation, contract.PTRProofUnavailable, reason); err != nil {
 				return err
 			}
 		}
+		job.SetNote(fmt.Sprintf("%d mappings waiting · %s", len(work.Members), reason))
+		job.Fail(outcome.ErrCodePTRUnavailable, reason, time.Now())
 		return nil
 	}
 	if !paired || p.client == nil {
@@ -51,15 +58,24 @@ func (p *Processor) processNativeContrib(ctx context.Context, job *queue.Job, se
 		return deferMembers("PTR index unavailable")
 	}
 	var items []ptr.ContribItem
-	native := &nativeContrib{reqs: make(map[int64]contract.PTRBatchMappingRequest), service: service, acceptedAt: work.AcceptedAt}
+	native := &nativeContrib{reqs: make(map[int64]contract.PTRBatchMappingRequest), service: service, acceptedAt: work.AcceptedAt, renewable: work.Version == contract.PTRRenewableManifest}
 	for pos, member := range work.Members {
 		hash, err := hex.DecodeString(member.SHA256)
-		if !member.Evidence.Fresh(time.Now()) || err != nil || len(hash) != 32 {
-			if err := store.FinishDelegatedBatchItem(ctx, member.Operation, "pending", "Waiting for fresh durable provenance", 30*time.Second); err != nil {
+		code := member.Evidence.Issue(time.Now())
+		if err != nil || len(hash) != 32 {
+			code = contract.PTRProofInvalid
+		}
+		if code != "" && !(native.renewable && code == contract.PTRProofExpired) {
+			native.blocked++
+			if code == contract.PTRProofExpired {
+				native.expired++
+			}
+			if err := store.RecordNativeCheck(ctx, member.Operation, code, contract.PTRProofMessage(code)); err != nil {
 				return err
 			}
 			continue
 		}
+
 		id := int64(pos + 1)
 		native.reqs[id] = contract.PTRBatchMappingRequest{
 			Operation: member.Operation, Scope: scope, Target: work.Target, SHA256: member.SHA256, MD5: member.Evidence.MD5,
@@ -68,6 +84,7 @@ func (p *Processor) processNativeContrib(ctx context.Context, job *queue.Job, se
 		items = append(items, ptr.ContribItem{ID: id, Kind: ptr.ContribMappingAdd, Tag: member.Spelling, Hash: hash, Origin: "confirmed PTR batch"})
 	}
 	if len(items) == 0 {
+		setNativeSummary(job, native, 0, 0)
 		return nil
 	}
 	filter, post, err := service.PrepareBatchSender(ctx, work.Target)
@@ -80,6 +97,7 @@ func (p *Processor) processNativeContrib(ctx context.Context, job *queue.Job, se
 	eligible := items[:0]
 	for _, item := range items {
 		if blocked, rule := filter.Blocks(item.Tag); blocked {
+			native.excluded++
 			if err := store.FinishDelegatedBatchItem(ctx, native.reqs[item.ID].Operation, "excluded", "Filtered by PTR rule "+rule, 0); err != nil {
 				return err
 			}
@@ -88,15 +106,24 @@ func (p *Processor) processNativeContrib(ctx context.Context, job *queue.Job, se
 		}
 	}
 	if len(eligible) == 0 {
+		setNativeSummary(job, native, 0, 0)
 		return nil
 	}
 	up := p.newContribUpload(job, sender, store, packContribChunks(eligible), nil)
 	up.native = native
 	sent, failed, err := up.run(ctx)
 	if err == nil {
-		job.SetNote(contribSummary(sent, 0, 0, failed))
+		setNativeSummary(job, native, sent[ptr.ContribMappingAdd], failed)
 	}
 	return err
+}
+
+func setNativeSummary(job *queue.Job, n *nativeContrib, accepted, unresolved int) {
+	job.SetNote(fmt.Sprintf("%d acknowledged · %d already known · %d excluded · %d waiting for source verification (%d expired) · %d interrupted or unresolved",
+		accepted, n.known, n.excluded, n.blocked, n.expired, unresolved))
+	if accepted == 0 && n.blocked > 0 {
+		job.Fail(outcome.ErrCodePTRUnavailable, "Source verification incomplete", time.Now())
+	}
 }
 
 // Revalidate against a single revision, narrow the exact native fragment
@@ -111,6 +138,8 @@ func (up *contribUpload) prepareNativeEmission(ctx context.Context, chunk contri
 	for _, it := range chunk.items {
 		operations = append(operations, n.reqs[it.ID].Operation)
 	}
+	up.store.MarkNativeChecking(operations, true)
+	defer up.store.MarkNativeChecking(operations, false)
 	check, err := up.p.client.PTRNativeReadiness(ctx, scope, operations)
 	if err != nil || check.Scope != scope {
 		return contribChunk{}, errors.New("MonBooru validity check unavailable")
@@ -121,13 +150,42 @@ func (up *contribUpload) prepareNativeEmission(ctx context.Context, chunk contri
 		s := check.Operations[r.Operation]
 		switch {
 		case s.State == "ready" || s.State == "removed" && s.DeletedAt > n.acceptedAt:
+			if n.renewable {
+				if s.VerifiedAt == nil || s.ProofCode != contract.PTRProofValid ||
+					s.VerifiedAt.Before(r.VerifiedAt) || s.VerifiedAt.Before(time.Now().Add(-contract.PTRSourceLifetime)) ||
+					s.VerifiedAt.After(time.Now().Add(time.Minute)) {
+					n.blocked++
+					if err := up.store.RecordNativeCheck(ctx, r.Operation, contract.PTRProofUnavailable, "Fresh source verification was not returned for this operation."); err != nil {
+						return contribChunk{}, err
+					}
+					continue
+				}
+				r.VerifiedAt = *s.VerifiedAt
+				n.reqs[it.ID] = r
+			}
 			ready = append(ready, it)
 		case s.State == "excluded":
-			if err := up.store.FinishDelegatedBatchItem(ctx, r.Operation, "excluded", "Local file or source association changed", 0); err != nil {
+			n.excluded++
+			note := s.Diagnostic
+			if note == "" {
+				note = "Local file or source association changed"
+			}
+			if err := up.store.FinishDelegatedBatchItem(ctx, r.Operation, "excluded", note, 0); err != nil {
 				return contribChunk{}, err
 			}
 		default:
-			if err := up.store.FinishDelegatedBatchItem(ctx, r.Operation, "pending", "File absence unexplained or proof unavailable", 30*time.Second); err != nil {
+			n.blocked++
+			code, note := s.ProofCode, s.Diagnostic
+			if code == contract.PTRProofExpired {
+				n.expired++
+			}
+			if code != contract.PTRProofExpired && code != contract.PTRProofMissing && code != contract.PTRProofInvalid {
+				code = contract.PTRProofUnavailable
+			}
+			if note == "" {
+				note = "File absence unexplained or source verification unavailable"
+			}
+			if err := up.store.RecordNativeCheck(ctx, r.Operation, code, note); err != nil {
 				return contribChunk{}, err
 			}
 		}
@@ -176,10 +234,12 @@ func (up *contribUpload) prepareNativeEmission(ctx context.Context, chunk contri
 				reqs = append(reqs, req)
 				continue
 			case "present":
+				n.known++
 				present = append(present, req)
 				continue
 			}
 		}
+		n.excluded++
 		state, reason := "excluded", "PTR mapping is no longer admissible"
 		if v.State == "unknown" {
 			state, reason = "excluded", "A prior manual or delegated contribution awaits reconciliation"

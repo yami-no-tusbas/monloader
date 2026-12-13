@@ -38,7 +38,7 @@ func validBatchManifest(m contract.PTRBatchManifest, scope string) bool {
 	repo, err := url.Parse(m.Target.Repository)
 	if err != nil || repo.Hostname() == "" || (repo.Scheme != "https" && repo.Scheme != "http") ||
 		repo.User != nil || repo.RawQuery != "" || repo.Fragment != "" || repo.ForceQuery ||
-		(m.Version != 0 && m.Version != 2) {
+		(m.Version != 0 && m.Version != 2 && m.Version != contract.PTRRenewableManifest) {
 		return false
 	}
 	if m.Scope != scope || m.JobID <= 0 || m.ConfirmedAt <= 0 || !contrib.ValidHash(m.Target.Account) ||
@@ -134,8 +134,10 @@ func (h *Handler) ptrAcceptBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logx.Infof("PTR lot %s: %d mappings, manifeste %s, persistance %s", manifest.Scope, len(manifest.Members), readDuration, time.Since(persistStart))
-	if manifest.Version == 2 && h.queue != nil {
-		h.queue.EnsureNativeContrib(req.Scope)
+	if h.queue != nil {
+		if ready, err := store.NativeScopeReady(r.Context(), req.Scope); err == nil && ready {
+			h.queue.EnsureNativeContrib(req.Scope)
+		}
 	}
 	h.writeDelegatedBatch(w, r, store, owner, req.Scope)
 }

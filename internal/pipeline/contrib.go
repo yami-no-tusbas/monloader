@@ -11,6 +11,7 @@ import (
 	"github.com/monbooru/monloader/internal/outcome"
 	"github.com/monbooru/monloader/internal/ptr"
 	"github.com/monbooru/monloader/internal/queue"
+	"github.com/monbooru/monloader/internal/shared/contract"
 	"github.com/monbooru/monloader/internal/shared/logx"
 )
 
@@ -432,7 +433,7 @@ func (up *contribUpload) failChunks(first, end int, code, reason string) int {
 		for _, it := range c.items {
 			if up.native != nil {
 				req := up.native.reqs[it.ID]
-				err := up.store.FinishDelegatedBatchItem(context.Background(), req.Operation, "pending", reason, 10*time.Second)
+				err := up.store.RecordNativeCheck(context.Background(), req.Operation, contract.PTRProofUnavailable, reason)
 				if err != nil {
 					logx.Warnf("contrib: saving delegated diagnostic: %v", err)
 				}

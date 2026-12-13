@@ -14,7 +14,7 @@ import (
 
 func (c *Client) PTRBatchManifest(ctx context.Context, scope string) (contract.PTRBatchManifest, error) {
 	var manifest contract.PTRBatchManifest
-	err := c.readDelegatedPTR(ctx, "/"+url.PathEscape(scope)+"/manifest", &manifest, 5*time.Second)
+	err := c.readDelegatedPTR(ctx, "/"+url.PathEscape(scope)+"/manifest", &manifest, 10*time.Second)
 	return manifest, err
 }
 
@@ -52,6 +52,6 @@ func (c *Client) readDelegatedPTR(ctx context.Context, path string, out any, tim
 func (c *Client) PTRNativeReadiness(ctx context.Context, scope string, operations []string) (contract.PTRNativeReadiness, error) {
 	var result contract.PTRNativeReadiness
 	query := url.Values{"operations": {strings.Join(operations, ",")}}
-	err := c.readDelegatedPTR(ctx, "/"+url.PathEscape(scope)+"/native-readiness?"+query.Encode(), &result, 30*time.Second)
+	err := c.readDelegatedPTR(ctx, "/"+url.PathEscape(scope)+"/native-readiness?"+query.Encode(), &result, contract.PTRSourceLifetime-30*time.Second)
 	return result, err
 }

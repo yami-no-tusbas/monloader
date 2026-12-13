@@ -8,7 +8,10 @@
   <td class="queue-site" title="{{.Lead.Site}}">{{.Lead.Site}}</td>
   <td class="queue-gallery" title="{{.Lead.Gallery}}">{{if .Lead.Gallery}}{{.Lead.Gallery}}{{else if eq .Lead.Kind ""}}<span class="status-dim">(default)</span>{{end}}</td>
   <td class="queue-summary">
-    {{if and (eq .Summary.Total 0) .Lead.ErrorCode}}
+    {{if eq .Lead.Kind "contrib"}}
+    {{if .Lead.Note}}<span class="field-hint">{{.Lead.Note}}</span>{{else if eq .Summary.Total 0}}<span class="field-hint">No mapping ready to process</span>{{else}}<span>{{.Summary.Total}} mappings checked</span>{{end}}
+    {{with .Lead.Error}}<span class="job-reason">{{.}}</span>{{end}}
+    {{else if and (eq .Summary.Total 0) .Lead.ErrorCode}}
     <span class="o-failed" title="{{.Lead.Error}}">{{errorLabel .Lead.ErrorCode}}</span>{{with .Reason}}<span class="job-reason" title="{{.}}">{{.}}</span>{{end}}
     {{else if and (eq .Summary.Total 0) (eq .Worst.Status "succeeded")}}
     <span class="field-hint" title="The site may also hide posts that need a login.">no posts matched</span>

@@ -38,6 +38,8 @@ type PTRBatchTaskItem struct {
 	Spelling   string `json:"spelling"`
 	State      string `json:"state"`
 	Diagnostic string `json:"diagnostic,omitempty"`
+	ProofCode  string `json:"proof_code,omitempty"`
+	EventAt    int64  `json:"event_at,omitempty"`
 	ReadyAt    int64  `json:"ready_at,omitempty"`
 }
 

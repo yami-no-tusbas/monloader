@@ -18,8 +18,9 @@ import (
 // ContribStore's staged rows are operator intent, not a rebuildable
 // cache: they outlive a failed or interrupted send.
 type ContribStore struct {
-	sendingNative sync.Map
-	db            *sql.DB
+	sendingNative  sync.Map
+	checkingNative sync.Map
+	db             *sql.DB
 }
 
 const contribFile = "contrib.sqlite"
@@ -138,6 +139,9 @@ func initializeContribStore(db *sql.DB) error {
 		return err
 	}
 	if _, err := tx.Exec(contribSchema + bulkReservationSchema + batchAttemptSchema + delegatedBatchSchema + nativeBatchSchema); err != nil {
+		return err
+	}
+	if err := migrateBlockedNativeChecks(tx); err != nil {
 		return err
 	}
 	var hasAttempt bool

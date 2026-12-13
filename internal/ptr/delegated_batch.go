@@ -57,7 +57,7 @@ func (s *ContribStore) AcceptDelegatedBatch(ctx context.Context, peer string, m 
 		}
 		return tx.Commit()
 	}
-	if m.Version == 2 {
+	if m.Version == 2 || m.Version == contract.PTRRenewableManifest {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO ptr_native_batches(scope) VALUES(?)", m.Scope); err != nil {
 			return err
 		}
@@ -78,10 +78,28 @@ func (s *ContribStore) AcceptDelegatedBatch(ctx context.Context, peer string, m 
 		case "missing_or_expired_proof":
 			diagnostic = "Fresh proof missing at transfer"
 		}
+		proofCode := ""
+		if m.Version == 2 || m.Version == contract.PTRRenewableManifest {
+			proofCode = member.Evidence.Issue(time.Now())
+			if proofCode == contract.PTRProofExpired && m.Version == contract.PTRRenewableManifest {
+				proofCode = "" // renewal happens with the exact member just before intent
+			}
+			if state == "pending" && proofCode != "" {
+				state, diagnostic = contract.PTRProofBlocked, contract.PTRProofMessage(proofCode)
+			}
+		}
+
 		if _, err := tx.ExecContext(ctx, `INSERT INTO ptr_delegated_items(operation,scope,position,member,spelling,state,diagnostic)
 			VALUES(?,?,?,?,?,?,?)`, member.Operation, m.Scope, position, string(body), member.Spelling, state, diagnostic); err != nil {
 			return err
 		}
+		if state == contract.PTRProofBlocked {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO ptr_native_checks(operation,code,event_at) VALUES(?,?,?)",
+				member.Operation, proofCode, time.Now().Unix()); err != nil {
+				return err
+			}
+		}
+
 	}
 	return tx.Commit()
 }
@@ -125,13 +143,14 @@ func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT i.operation,i.spelling,
 		CASE WHEN c.outcome='applied' THEN 'applied' WHEN a.id IS NOT NULL THEN a.state
-		WHEN j.control='cancelled' AND i.state='pending' THEN 'cancelled' ELSE i.state END,
-		COALESCE(NULLIF(a.diagnostic,''),NULLIF(i.diagnostic,''),CASE WHEN n.scope IS NULL AND a.id IS NULL AND i.state='pending' THEN 'Waiting for new proof after migration' ELSE '' END),i.ready_at
+		WHEN j.control='cancelled' AND i.state IN ('pending','proof_blocked') THEN 'cancelled' ELSE i.state END,
+		COALESCE(NULLIF(a.diagnostic,''),NULLIF(i.diagnostic,''),CASE WHEN n.scope IS NULL AND a.id IS NULL AND i.state='pending' THEN 'Waiting for new proof after migration' ELSE '' END),i.ready_at,coalesce(v.code,''),coalesce(v.event_at,0)
 		FROM ptr_delegated_items i JOIN ptr_delegated_batches j USING(scope)
 		LEFT JOIN contrib_batch_attempts a ON a.id=i.operation
 		LEFT JOIN ptr_native_batches n ON n.scope=i.scope
 		LEFT JOIN ptr_delegated_receipts receipt ON receipt.operation=i.operation
 		LEFT JOIN contrib_log c ON c.id=receipt.log_id
+		LEFT JOIN ptr_native_checks v ON v.operation=i.operation
 		WHERE i.scope=? ORDER BY i.position`, scope)
 	if err != nil {
 		return task, err
@@ -139,11 +158,14 @@ func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (
 	defer rows.Close()
 	for rows.Next() {
 		var item contract.PTRBatchTaskItem
-		if err := rows.Scan(&item.Operation, &item.Spelling, &item.State, &item.Diagnostic, &item.ReadyAt); err != nil {
+		if err := rows.Scan(&item.Operation, &item.Spelling, &item.State, &item.Diagnostic, &item.ReadyAt, &item.ProofCode, &item.EventAt); err != nil {
 			return task, err
 		}
 		if _, active := s.sendingNative.Load(item.Operation); active && item.State == BatchUnknown {
 			item.State = "sending"
+		}
+		if _, checking := s.checkingNative.Load(item.Operation); checking && item.State == "pending" && task.Control == "active" {
+			item.ProofCode = contract.PTRProofChecking
 		}
 		task.Items = append(task.Items, item)
 	}

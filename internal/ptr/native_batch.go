@@ -16,6 +16,10 @@ const nativeBatchSchema = `
 CREATE TABLE IF NOT EXISTS ptr_native_batches (
  scope TEXT PRIMARY KEY REFERENCES ptr_delegated_batches(scope), accepted_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS ptr_native_checks (
+ operation TEXT PRIMARY KEY REFERENCES ptr_delegated_items(operation),
+ code TEXT NOT NULL, event_at INTEGER NOT NULL, retries INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS ptr_native_blocks (
  id TEXT PRIMARY KEY, scope TEXT NOT NULL, destination TEXT NOT NULL,
  account TEXT NOT NULL, started_at INTEGER NOT NULL
@@ -47,15 +51,16 @@ type NativeBatchWork struct {
 	Scope, Peer string
 	Target      contract.PTRBatchTarget
 	AcceptedAt  int64
+	Version     int
 	Members     []contract.PTRBatchMember
 }
 
 func (s *ContribStore) NativeBatchWork(ctx context.Context, scope string) (NativeBatchWork, error) {
 	w := NativeBatchWork{Scope: scope}
 	var target string
-	err := s.db.QueryRowContext(ctx, `SELECT b.peer,json_extract(b.manifest,'$.target'),n.accepted_at
+	err := s.db.QueryRowContext(ctx, `SELECT b.peer,json_extract(b.manifest,'$.target'),n.accepted_at,coalesce(json_extract(b.manifest,'$.version'),0)
 		FROM ptr_delegated_batches b JOIN ptr_native_batches n USING(scope)
-		WHERE scope=? AND b.control='active' AND n.accepted_at>0`, scope).Scan(&w.Peer, &target, &w.AcceptedAt)
+		WHERE scope=? AND b.control='active' AND n.accepted_at>0`, scope).Scan(&w.Peer, &target, &w.AcceptedAt, &w.Version)
 	if err != nil {
 		return w, err
 	}
@@ -95,10 +100,11 @@ func (s *ContribStore) BeginNativeBlock(ctx context.Context, revision int64, blo
 				return ErrBatchAuthorization
 			}
 			var raw, repository, account string
-			err := tx.QueryRowContext(ctx, `SELECT i.member,json_extract(b.manifest,'$.target.repository'),json_extract(b.manifest,'$.target.account')
+			var version int
+			err := tx.QueryRowContext(ctx, `SELECT i.member,json_extract(b.manifest,'$.target.repository'),json_extract(b.manifest,'$.target.account'),coalesce(json_extract(b.manifest,'$.version'),0)
 				FROM ptr_delegated_items i JOIN ptr_delegated_batches b USING(scope) JOIN ptr_native_batches n USING(scope)
 				WHERE i.operation=? AND i.scope=? AND b.control='active' AND i.state='pending' AND n.accepted_at>0`,
-				req.Operation, req.Scope).Scan(&raw, &repository, &account)
+				req.Operation, req.Scope).Scan(&raw, &repository, &account, &version)
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrDelegatedBatchStopped
 			}
@@ -109,9 +115,20 @@ func (s *ContribStore) BeginNativeBlock(ctx context.Context, revision int64, blo
 			if err := json.Unmarshal([]byte(raw), &member); err != nil {
 				return err
 			}
+			now := time.Now()
+			issue := member.Evidence.Issue(now)
 			if !member.Matches(req) || req.Target.Repository != repository || req.Target.Account != account ||
-				!member.Evidence.Fresh(time.Now()) || !strings.EqualFold(req.MD5, member.Evidence.MD5) ||
-				!req.VerifiedAt.Equal(member.Evidence.VerifiedAt) {
+				(issue != "" && !(version == contract.PTRRenewableManifest && issue == contract.PTRProofExpired)) ||
+				!strings.EqualFold(req.MD5, member.Evidence.MD5) {
+				return ErrBatchAuthorization
+			}
+			if version == contract.PTRRenewableManifest {
+				fresh := *member.Evidence
+				fresh.VerifiedAt = req.VerifiedAt
+				if req.VerifiedAt.Before(member.Evidence.VerifiedAt) || !fresh.Fresh(now) {
+					return ErrBatchAuthorization
+				}
+			} else if !req.VerifiedAt.Equal(member.Evidence.VerifiedAt) {
 				return ErrBatchAuthorization
 			}
 			hash, err := hex.DecodeString(req.SHA256)
@@ -121,6 +138,11 @@ func (s *ContribStore) BeginNativeBlock(ctx context.Context, revision int64, blo
 			a := BatchMappingAttempt{ID: req.Operation, Scope: req.Scope, Target: req.Target, SHA256: req.SHA256, MD5: req.MD5,
 				Spelling: req.Spelling, Ideal: req.Ideal, Site: req.Site, PostID: req.PostID, VerifiedAt: req.VerifiedAt}
 			if err := beginBatchMapping(ctx, tx, a, hash); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO ptr_native_checks(operation,code,event_at) VALUES(?,?,?)
+				ON CONFLICT(operation) DO UPDATE SET code=excluded.code,event_at=excluded.event_at`,
+				req.Operation, contract.PTRProofValid, now.Unix()); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO ptr_native_block_members(operation,block_id,position) VALUES(?,?,?)", req.Operation, block, pos); err != nil {
@@ -138,5 +160,82 @@ func (s *ContribStore) MarkNativeSending(operation string, sending bool) {
 		s.sendingNative.Store(operation, true)
 	} else {
 		s.sendingNative.Delete(operation)
+	}
+}
+
+func (s *ContribStore) NativeScopeReady(ctx context.Context, scope string) (bool, error) {
+	var ready bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ptr_delegated_items i
+ JOIN ptr_delegated_batches b USING(scope) JOIN ptr_native_batches n USING(scope)
+ WHERE i.scope=? AND b.control='active' AND n.accepted_at>0 AND i.state='pending' AND i.ready_at<=?
+ AND NOT EXISTS(SELECT 1 FROM contrib_batch_attempts a WHERE a.id=i.operation))`, scope, time.Now().Unix()).Scan(&ready)
+	return ready, err
+}
+
+// RecordNativeCheck only acts on operations with no send intent. Temporary
+// failures have a durable three-attempt budget. A resume never resets it.
+func (s *ContribStore) RecordNativeCheck(ctx context.Context, operation, code, note string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now()
+	temporary := code == contract.PTRProofUnavailable
+	var retries int
+	err = tx.QueryRowContext(ctx, `INSERT INTO ptr_native_checks(operation,code,event_at,retries)
+ SELECT operation,?,?,? FROM ptr_delegated_items i WHERE operation=? AND i.state='pending'
+ AND NOT EXISTS(SELECT 1 FROM contrib_batch_attempts a WHERE a.id=i.operation)
+ ON CONFLICT(operation) DO UPDATE SET code=excluded.code,event_at=excluded.event_at,
+ retries=ptr_native_checks.retries+excluded.retries RETURNING retries`,
+		code, now.Unix(), temporary, operation).Scan(&retries)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	state, readyAt := contract.PTRProofBlocked, int64(0)
+	if temporary && retries < 3 {
+		state, readyAt = "pending", now.Add(time.Duration(retries)*10*time.Second).Unix()
+	} else if temporary {
+		note += " Automatic verification attempts exhausted. Run a new simulation and review it."
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE ptr_delegated_items SET state=?,diagnostic=?,ready_at=? WHERE operation=?", state, note, readyAt, operation); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func migrateBlockedNativeChecks(tx *sql.Tx) error {
+	// NATIVE-06 used this diagnostic for a proof it never replaced. Retain
+	// the original text, knowledge of acceptance and every control state.
+	if _, err := tx.Exec(`INSERT INTO ptr_native_checks(operation,code,event_at)
+ SELECT i.operation,
+ CASE WHEN json_extract(i.member,'$.preparation')='missing_or_expired_proof' THEN ?
+ WHEN json_type(i.member,'$.evidence') IS NULL THEN ? ELSE ? END,
+ MAX(b.confirmed_at,i.ready_at-30)
+ FROM ptr_delegated_items i JOIN ptr_delegated_batches b USING(scope) JOIN ptr_native_batches n USING(scope)
+ WHERE json_extract(b.manifest,'$.version')=2 AND i.state='pending'
+ AND (i.diagnostic IN ('Waiting for fresh durable provenance','Fresh proof missing at transfer')
+ OR json_type(i.member,'$.evidence') IS NULL)
+ AND NOT EXISTS(SELECT 1 FROM contrib_batch_attempts a WHERE a.id=i.operation)
+ ON CONFLICT DO NOTHING`, contract.PTRProofMissing, contract.PTRProofMissing, contract.PTRProofExpired); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE ptr_delegated_items SET state=? WHERE state='pending'
+ AND operation IN (SELECT operation FROM ptr_native_checks WHERE code IN (?,?,?))
+ AND NOT EXISTS(SELECT 1 FROM contrib_batch_attempts a WHERE a.id=operation)`,
+		contract.PTRProofBlocked, contract.PTRProofExpired, contract.PTRProofMissing, contract.PTRProofInvalid)
+	return err
+}
+
+func (s *ContribStore) MarkNativeChecking(operations []string, checking bool) {
+	for _, operation := range operations {
+		if checking {
+			s.checkingNative.Store(operation, true)
+		} else {
+			s.checkingNative.Delete(operation)
+		}
 	}
 }
