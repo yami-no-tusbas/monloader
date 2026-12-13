@@ -30,7 +30,15 @@ type nativeContrib struct {
 func (p *Processor) processNativeContrib(ctx context.Context, job *queue.Job, sender ContribSender, store *ptr.ContribStore, scope string) error {
 	work, err := store.NativeBatchWork(ctx, scope)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && len(work.Members) == 0 {
-		job.SetNote("No mapping ready to process")
+		blocked, err := store.NativeBlockedCount(ctx, scope)
+		if err != nil {
+			return err
+		}
+		if blocked > 0 {
+			setNativeSummary(job, &nativeContrib{blocked: blocked}, 0, 0)
+		} else {
+			job.SetNote("No mapping ready to process")
+		}
 		return nil
 	}
 	if err != nil {

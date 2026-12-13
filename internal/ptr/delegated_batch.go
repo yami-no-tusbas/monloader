@@ -144,7 +144,7 @@ func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (
 	rows, err := s.db.QueryContext(ctx, `SELECT i.operation,i.spelling,
 		CASE WHEN c.outcome='applied' THEN 'applied' WHEN a.id IS NOT NULL THEN a.state
 		WHEN j.control='cancelled' AND i.state IN ('pending','proof_blocked') THEN 'cancelled' ELSE i.state END,
-		COALESCE(NULLIF(a.diagnostic,''),NULLIF(i.diagnostic,''),CASE WHEN n.scope IS NULL AND a.id IS NULL AND i.state='pending' THEN 'Waiting for new proof after migration' ELSE '' END),i.ready_at,coalesce(v.code,''),coalesce(v.event_at,0)
+		CASE WHEN a.id IS NOT NULL THEN COALESCE(a.diagnostic,'') ELSE COALESCE(NULLIF(i.diagnostic,''),CASE WHEN n.scope IS NULL AND a.id IS NULL AND i.state='pending' THEN 'Waiting for new proof after migration' ELSE '' END) END,i.ready_at,coalesce(v.code,''),coalesce(v.event_at,0)
 		FROM ptr_delegated_items i JOIN ptr_delegated_batches j USING(scope)
 		LEFT JOIN contrib_batch_attempts a ON a.id=i.operation
 		LEFT JOIN ptr_native_batches n ON n.scope=i.scope
@@ -164,8 +164,8 @@ func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (
 		if _, active := s.sendingNative.Load(item.Operation); active && item.State == BatchUnknown {
 			item.State = "sending"
 		}
-		if _, checking := s.checkingNative.Load(item.Operation); checking && item.State == "pending" && task.Control == "active" {
-			item.ProofCode = contract.PTRProofChecking
+		if when, checking := s.checkingNative.Load(item.Operation); checking && item.State == "pending" && task.Control == "active" {
+			item.ProofCode, item.EventAt = contract.PTRProofChecking, when.(int64)
 		}
 		task.Items = append(task.Items, item)
 	}

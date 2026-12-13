@@ -327,6 +327,7 @@ func templateFuncs() template.FuncMap {
 		"humanAgo":          humanAgo,
 		"humanDate":         humanDate,
 		"ptrBatchRemaining": ptrBatchRemaining,
+		"ptrBatchBlocked":   ptrBatchBlocked,
 		"ptrBatchProcessed": ptrBatchProcessed,
 		"stampLocal":        stampLocal,
 		"join":              strings.Join,

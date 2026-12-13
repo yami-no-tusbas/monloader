@@ -142,7 +142,7 @@ func beginBatchMapping(ctx context.Context, tx *sql.Tx, a BatchMappingAttempt, h
 		return err
 	}
 	now := time.Now()
-	if a.VerifiedAt.Before(now.Add(-5*time.Minute)) || a.VerifiedAt.After(now.Add(time.Minute)) {
+	if a.VerifiedAt.Before(now.Add(-contract.PTRSourceLifetime)) || a.VerifiedAt.After(now.Add(time.Minute)) {
 		return errors.New("mapping attestation expired before recording the send intent")
 	}
 	var reserved bool

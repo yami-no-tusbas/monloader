@@ -791,3 +791,16 @@ func TestQueuePollLeavesFinishedItemsAlone(t *testing.T) {
 		t.Errorf("expanding should load %d item rows, got %d", 2, n)
 	}
 }
+
+func TestNative07QueueContributionShowsProofBlock(t *testing.T) {
+	srv := stubbedServer(t, "")
+	job := leadJob(7, queue.JobFailed, "")
+	job.Kind = queue.KindContrib
+	job.Note = "0 acknowledged · 34 waiting for source verification (34 expired)"
+	job.Error = "Source verification incomplete"
+	body := renderRows(srv, jobGroup{Root: 7, Lead: job, Worst: job})
+	if strings.Contains(body, "no posts matched") || !strings.Contains(body, "34 waiting for source verification") ||
+		!strings.Contains(body, "Source verification incomplete") {
+		t.Fatalf("contribution was rendered as a search: %s", body)
+	}
+}

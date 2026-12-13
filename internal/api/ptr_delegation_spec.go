@@ -8,6 +8,7 @@ func (h *Handler) delegatedBatchEndpoints() []endpoint {
 		{Name: "control", Type: "string"}, {Name: "items", Type: "array", Items: &prop{Type: "object", Props: []prop{
 			{Name: "operation", Type: "string"}, {Name: "spelling", Type: "string"}, {Name: "state", Type: "string"},
 			{Name: "diagnostic", Type: "string"}, {Name: "ready_at", Type: "integer"},
+			{Name: "proof_code", Type: "string"}, {Name: "event_at", Type: "integer"},
 		}}},
 	}}
 	scope := param{Name: "scope", In: "path", Description: "Confirmed batch digest", Required: true}

@@ -91,6 +91,24 @@ func (s *ContribStore) BeginNativeBlock(ctx context.Context, revision int64, blo
 	}
 	first := reqs[0]
 	return s.withRevision(ctx, revision, func(tx *sql.Tx) error {
+		// Resolve the immutable destination once, under the same writer lock.
+		// Re-parsing the complete manifest for each operation scales quadratically.
+		var repository, account string
+		var version int
+		err := tx.QueryRowContext(ctx, `SELECT json_extract(b.manifest,'$.target.repository'),
+			json_extract(b.manifest,'$.target.account'),coalesce(json_extract(b.manifest,'$.version'),0)
+			FROM ptr_delegated_batches b JOIN ptr_native_batches n USING(scope)
+			WHERE b.scope=? AND b.control='active' AND n.accepted_at>0`, first.Scope).Scan(&repository, &account, &version)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrDelegatedBatchStopped
+		}
+		if err != nil {
+			return err
+		}
+		if first.Target.Repository != repository || first.Target.Account != account {
+			return ErrBatchAuthorization
+		}
+
 		if _, err := tx.ExecContext(ctx, `INSERT INTO ptr_native_blocks(id,scope,destination,account,started_at)
 			VALUES(?,?,?,?,?)`, block, first.Scope, first.Target.Repository, first.Target.Account, time.Now().UnixMilli()); err != nil {
 			return err
@@ -99,12 +117,10 @@ func (s *ContribStore) BeginNativeBlock(ctx context.Context, revision int64, blo
 			if req.Scope != first.Scope || req.Target != first.Target {
 				return ErrBatchAuthorization
 			}
-			var raw, repository, account string
-			var version int
-			err := tx.QueryRowContext(ctx, `SELECT i.member,json_extract(b.manifest,'$.target.repository'),json_extract(b.manifest,'$.target.account'),coalesce(json_extract(b.manifest,'$.version'),0)
-				FROM ptr_delegated_items i JOIN ptr_delegated_batches b USING(scope) JOIN ptr_native_batches n USING(scope)
-				WHERE i.operation=? AND i.scope=? AND b.control='active' AND i.state='pending' AND n.accepted_at>0`,
-				req.Operation, req.Scope).Scan(&raw, &repository, &account, &version)
+			var raw string
+			err := tx.QueryRowContext(ctx, `SELECT member FROM ptr_delegated_items
+				WHERE operation=? AND scope=? AND state='pending'`,
+				req.Operation, req.Scope).Scan(&raw)
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrDelegatedBatchStopped
 			}
@@ -117,7 +133,7 @@ func (s *ContribStore) BeginNativeBlock(ctx context.Context, revision int64, blo
 			}
 			now := time.Now()
 			issue := member.Evidence.Issue(now)
-			if !member.Matches(req) || req.Target.Repository != repository || req.Target.Account != account ||
+			if !member.Matches(req) ||
 				(issue != "" && !(version == contract.PTRRenewableManifest && issue == contract.PTRProofExpired)) ||
 				!strings.EqualFold(req.MD5, member.Evidence.MD5) {
 				return ErrBatchAuthorization
@@ -213,12 +229,12 @@ func migrateBlockedNativeChecks(tx *sql.Tx) error {
 	if _, err := tx.Exec(`INSERT INTO ptr_native_checks(operation,code,event_at)
  SELECT i.operation,
  CASE WHEN json_extract(i.member,'$.preparation')='missing_or_expired_proof' THEN ?
- WHEN json_type(i.member,'$.evidence') IS NULL THEN ? ELSE ? END,
- MAX(b.confirmed_at,i.ready_at-30)
+ WHEN coalesce(json_type(i.member,'$.evidence'),'null')='null' THEN ? ELSE ? END,
+ 0
  FROM ptr_delegated_items i JOIN ptr_delegated_batches b USING(scope) JOIN ptr_native_batches n USING(scope)
  WHERE json_extract(b.manifest,'$.version')=2 AND i.state='pending'
  AND (i.diagnostic IN ('Waiting for fresh durable provenance','Fresh proof missing at transfer')
- OR json_type(i.member,'$.evidence') IS NULL)
+ OR coalesce(json_type(i.member,'$.evidence'),'null')='null')
  AND NOT EXISTS(SELECT 1 FROM contrib_batch_attempts a WHERE a.id=i.operation)
  ON CONFLICT DO NOTHING`, contract.PTRProofMissing, contract.PTRProofMissing, contract.PTRProofExpired); err != nil {
 		return err
@@ -233,9 +249,18 @@ func migrateBlockedNativeChecks(tx *sql.Tx) error {
 func (s *ContribStore) MarkNativeChecking(operations []string, checking bool) {
 	for _, operation := range operations {
 		if checking {
-			s.checkingNative.Store(operation, true)
+			s.checkingNative.Store(operation, time.Now().Unix())
 		} else {
 			s.checkingNative.Delete(operation)
 		}
 	}
+}
+
+func (s *ContribStore) NativeBlockedCount(ctx context.Context, scope string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM ptr_delegated_items i
+  JOIN ptr_delegated_batches b USING(scope) WHERE i.scope=? AND i.state=? AND b.control!='cancelled'
+  AND NOT EXISTS(SELECT 1 FROM contrib_batch_attempts a WHERE a.id=i.operation)`,
+		scope, contract.PTRProofBlocked).Scan(&n)
+	return n, err
 }

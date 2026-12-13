@@ -42,7 +42,7 @@ func (s *Server) ptrBatchControl(w http.ResponseWriter, r *http.Request) {
 func ptrBatchRemaining(t contract.PTRBatchTask) int {
 	n := 0
 	for _, i := range t.Items {
-		if i.State == "pending" || i.State == "sending" {
+		if i.State == "pending" || i.State == "sending" || i.State == contract.PTRProofBlocked {
 			n++
 		}
 	}
@@ -50,3 +50,13 @@ func ptrBatchRemaining(t contract.PTRBatchTask) int {
 }
 
 func ptrBatchProcessed(t contract.PTRBatchTask) int { return len(t.Items) - ptrBatchRemaining(t) }
+
+func ptrBatchBlocked(t contract.PTRBatchTask) int {
+	n := 0
+	for _, i := range t.Items {
+		if i.State == contract.PTRProofBlocked {
+			n++
+		}
+	}
+	return n
+}
