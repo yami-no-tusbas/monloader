@@ -268,8 +268,8 @@ func (up *contribUpload) prepareNativeEmission(ctx context.Context, chunk contri
 		}
 		n.excluded++
 		state, reason := "excluded", "PTR mapping is no longer admissible"
-		if v.State == "unknown" {
-			state, reason = "excluded", "A prior manual or delegated contribution awaits reconciliation"
+		if v.Note != "" {
+			reason = v.Note
 		}
 		if err := up.store.FinishDelegatedBatchItem(ctx, req.Operation, state, reason, 0); err != nil {
 			return contribChunk{}, err

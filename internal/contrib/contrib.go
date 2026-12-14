@@ -251,8 +251,26 @@ func prepareAddition(tag string, filter *ptr.TagFilter) contract.ContribToAdd {
 	entry := contract.ContribToAdd{Tag: tag, PTR: mapped.PTR}
 	if !mapped.Eligible() {
 		entry.Status, entry.Note = contract.PreviewIneligible, mapped.Note
+		switch mapped.Note {
+		case "unsupported namespace":
+			entry.DiagnosticCode = "ptr_namespace_denied"
+		case "unmapped category":
+			entry.DiagnosticCode = "ptr_category_unmapped"
+		default:
+			entry.DiagnosticCode = "ptr_spelling_unstable"
+		}
 	} else if blocked, rule := filter.Blocks(mapped.PTR); blocked {
 		entry.Status, entry.Note = contract.PreviewFiltered, "blocked by the PTR tag filter ("+rule+")"
+		switch rule {
+		case mapped.PTR:
+			entry.DiagnosticCode = "ptr_filter_exact"
+		case "":
+			entry.DiagnosticCode = "ptr_filter_bare"
+		case ":":
+			entry.DiagnosticCode = "ptr_filter_namespaced"
+		default:
+			entry.DiagnosticCode = "ptr_filter_namespace"
+		}
 	}
 	return entry
 }
@@ -273,6 +291,7 @@ func (p *preview) adds(tags []string) []contract.ContribToAdd {
 		if p.store != nil {
 			if waiting, err := p.store.UnsentByKindTag(ptr.ContribMappingAdd, entry.PTR, p.hashRaw); err == nil && waiting {
 				entry.Status = contract.PreviewUnsent
+				entry.DiagnosticCode = "registry_queued"
 				out = append(out, entry)
 				continue
 			}
@@ -280,12 +299,31 @@ func (p *preview) adds(tags []string) []contract.ContribToAdd {
 		known, _ := mappingAddKnown(p.svc, p.displayed[entry.PTR], entry.PTR, p.hashRaw, p.covered)
 		if known || p.carried[tag] {
 			entry.Status = contract.PreviewKnown
+			switch {
+			case p.displayed[entry.PTR]:
+				entry.DiagnosticCode = "ptr_display_present"
+			case p.carried[tag]:
+				entry.DiagnosticCode = "ptr_raw_projected"
+			default:
+				entry.DiagnosticCode = "registry_ahead_of_index"
+			}
 		} else if p.store != nil && notTaken(p.store, entry.PTR, p.hashRaw) {
 			entry.Status, entry.Note = contract.PreviewIneligible, notTakenNote
+			entry.DiagnosticCode = "prior_not_taken"
 		} else {
 			entry.Status = contract.PreviewNew
-			_, exists, err := p.svc.IdealTag(entry.PTR)
+			ideal, exists, err := p.svc.IdealTag(entry.PTR)
 			entry.UnknownTag = err == nil && !exists
+			switch {
+			case err != nil:
+				entry.DiagnosticCode = "ptr_lookup_unavailable"
+			case !exists:
+				entry.DiagnosticCode = "ptr_spelling_not_indexed"
+			case ideal == "":
+				entry.DiagnosticCode = "ptr_ideal_missing"
+			default:
+				entry.DiagnosticCode = "eligible_for_review"
+			}
 		}
 		out = append(out, entry)
 	}

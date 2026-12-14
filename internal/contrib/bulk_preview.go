@@ -36,7 +36,8 @@ func BulkPreview(ctx context.Context, svc Service, req contract.BulkContribPrevi
 		}
 		return svc.IdealTag(tag)
 	}
-	blocked, err := bulkBlocked(states, resolve)
+	reasons := map[string]string{}
+	blocked, err := bulkBlockedReasons(states, resolve, reasons)
 	if err != nil {
 		return contract.BulkContribPreviewResponse{}, err
 	}
@@ -53,6 +54,7 @@ func BulkPreview(ctx context.Context, svc Service, req contract.BulkContribPrevi
 		for _, key := range []string{ideal, hold.Ideal} {
 			if blocked[key] == "" {
 				blocked[key] = "unknown"
+				reasons[key] = "reservation_active"
 			}
 		}
 	}
@@ -67,23 +69,37 @@ func BulkPreview(ctx context.Context, svc Service, req contract.BulkContribPrevi
 		switch entry.Status {
 		case contract.PreviewIneligible, contract.PreviewFiltered:
 			row.State = string(entry.Status)
+			row.DiagnosticCode, row.Note = entry.DiagnosticCode, entry.Note
 		default:
 			ideal, known, err := resolve(entry.PTR)
 			if err != nil {
 				return contract.BulkContribPreviewResponse{}, err
 			}
 			row.State = "unknown"
+			row.DiagnosticCode = "ptr_spelling_not_indexed"
+			if known {
+				row.DiagnosticCode = "ptr_ideal_missing"
+			}
 			if known && ideal != "" {
 				row.Ideal = ideal
 				switch {
 				case p.displayed[entry.PTR] || p.carried[tag]:
 					row.State = "present"
+					row.DiagnosticCode = "ptr_raw_projected"
+					if p.displayed[entry.PTR] {
+						row.DiagnosticCode = "ptr_display_present"
+					}
 				case blocked[ideal] != "":
 					row.State = blocked[ideal]
+					row.DiagnosticCode = reasons[ideal]
 				default:
 					row.State = "candidate"
+					row.DiagnosticCode = "eligible_for_review"
 				}
 			}
+		}
+		if row.Note == "" {
+			row.Note = bulkReasonText[row.DiagnosticCode]
 		}
 		out.Mappings = append(out.Mappings, row)
 	}
@@ -97,6 +113,23 @@ func BulkPreview(ctx context.Context, svc Service, req contract.BulkContribPrevi
 }
 
 func bulkBlocked(states []ptr.BulkAddState, resolve func(string) (string, bool, error)) (map[string]string, error) {
+	return bulkBlockedReasons(states, resolve, map[string]string{})
+}
+
+var bulkReasonText = map[string]string{
+	"ptr_spelling_not_indexed": "Spelling not found in the local PTR snapshot",
+	"ptr_ideal_missing":        "No canonical PTR spelling could be resolved",
+	"prior_not_taken":          "The repository did not take this add earlier",
+	"prior_rescinded":          "A previous contribution was rescinded",
+	"reservation_active":       "Another contribution holds this mapping",
+	"prior_indeterminate":      "A previous submission awaits reconciliation",
+	"prior_receipt_unresolved": "Receipt confirmed, application not established",
+	"registry_unresolved":      "The local contribution history is unresolved",
+	"registry_queued":          "Already queued",
+	"registry_ahead_of_index":  "Submitted since the last local PTR snapshot",
+}
+
+func bulkBlockedReasons(states []ptr.BulkAddState, resolve func(string) (string, bool, error), reasons map[string]string) (map[string]string, error) {
 	blocked := map[string]string{}
 	priority := map[string]int{"ineligible": 1, "unknown": 2, "sent": 3, "queued": 4}
 	for _, row := range states {
@@ -109,6 +142,10 @@ func bulkBlocked(states []ptr.BulkAddState, resolve func(string) (string, bool, 
 		}
 		if priority[row.State] > priority[blocked[ideal]] {
 			blocked[ideal] = row.State
+			reasons[ideal] = row.Reason
+			if row.State == "sent" {
+				reasons[ideal] = "registry_ahead_of_index"
+			}
 		}
 	}
 	return blocked, nil

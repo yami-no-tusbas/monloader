@@ -26,10 +26,12 @@ type BulkContribPreviewRequest struct {
 	Tags   []string `json:"tags"`
 }
 type BulkContribVerdict struct {
-	Tag   string `json:"tag"`
-	PTR   string `json:"ptr,omitempty"`
-	Ideal string `json:"ideal,omitempty"`
-	State string `json:"state"`
+	DiagnosticCode string `json:"diagnostic_code,omitempty"`
+	Note           string `json:"note,omitempty"`
+	Tag            string `json:"tag"`
+	PTR            string `json:"ptr,omitempty"`
+	Ideal          string `json:"ideal,omitempty"`
+	State          string `json:"state"`
 }
 type BulkContribPreviewResponse struct {
 	Mappings []BulkContribVerdict `json:"mappings"`

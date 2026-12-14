@@ -120,11 +120,12 @@ type ContribPreviewRequest struct {
 }
 
 type ContribToAdd struct {
-	Tag        string `json:"tag"`
-	PTR        string `json:"ptr"`
-	Status     string `json:"status"`
-	Note       string `json:"note,omitempty"`
-	UnknownTag bool   `json:"unknown_tag,omitempty"`
+	DiagnosticCode string `json:"diagnostic_code,omitempty"`
+	Tag            string `json:"tag"`
+	PTR            string `json:"ptr"`
+	Status         string `json:"status"`
+	Note           string `json:"note,omitempty"`
+	UnknownTag     bool   `json:"unknown_tag,omitempty"`
 }
 
 type ContribPTROnly struct {
