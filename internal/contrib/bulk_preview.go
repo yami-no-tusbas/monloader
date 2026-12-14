@@ -13,6 +13,11 @@ import (
 	"github.com/monbooru/monloader/internal/shared/contract"
 )
 
+var (
+	ErrPreviewSnapshotChanged = errors.New("PTR snapshot changed during preview")
+	ErrPreviewRegistry        = errors.New("PTR contribution registry could not be resolved")
+)
+
 func BulkPreview(ctx context.Context, svc Service, req contract.BulkContribPreviewRequest) (contract.BulkContribPreviewResponse, error) {
 	if !ValidHash(req.SHA256) || len(req.Tags) == 0 {
 		return contract.BulkContribPreviewResponse{}, fmt.Errorf("invalid hash or empty tags")
@@ -22,13 +27,13 @@ func BulkPreview(ctx context.Context, svc Service, req contract.BulkContribPrevi
 	}
 	store := svc.Contrib()
 	if store == nil {
-		return contract.BulkContribPreviewResponse{}, fmt.Errorf("contribution store unavailable")
+		return contract.BulkContribPreviewResponse{}, ErrPreviewRegistry
 	}
 	start := svc.Status()
 	hash, _ := hex.DecodeString(req.SHA256)
 	states, err := store.BulkAddStates(ctx, hash, start.CoveredThrough)
 	if err != nil {
-		return contract.BulkContribPreviewResponse{}, err
+		return contract.BulkContribPreviewResponse{}, fmt.Errorf("%w: %w", ErrPreviewRegistry, err)
 	}
 	resolve := func(tag string) (string, bool, error) {
 		if err := ctx.Err(); err != nil {
@@ -39,17 +44,17 @@ func BulkPreview(ctx context.Context, svc Service, req contract.BulkContribPrevi
 	reasons := map[string]string{}
 	blocked, err := bulkBlockedReasons(states, resolve, reasons)
 	if err != nil {
-		return contract.BulkContribPreviewResponse{}, err
+		return contract.BulkContribPreviewResponse{}, fmt.Errorf("%w: %w", ErrPreviewRegistry, err)
 	}
 
 	holds, err := store.Reservations(ctx, hash)
 	if err != nil {
-		return contract.BulkContribPreviewResponse{}, err
+		return contract.BulkContribPreviewResponse{}, fmt.Errorf("%w: %w", ErrPreviewRegistry, err)
 	}
 	for _, hold := range holds {
 		ideal, known, err := resolve(hold.Spelling)
 		if err != nil || !known {
-			return contract.BulkContribPreviewResponse{}, fmt.Errorf("cannot canonicalize active PTR reservation")
+			return contract.BulkContribPreviewResponse{}, ErrPreviewRegistry
 		}
 		for _, key := range []string{ideal, hold.Ideal} {
 			if blocked[key] == "" {
@@ -107,7 +112,7 @@ func BulkPreview(ctx context.Context, svc Service, req contract.BulkContribPrevi
 	if !svc.CaughtUp() || svc.Provisional() || svc.Contrib() != store ||
 		end.CoveredThrough != start.CoveredThrough || end.Progress.UpdateIndex != start.Progress.UpdateIndex ||
 		end.Progress.LastAppliedAt != start.Progress.LastAppliedAt {
-		return contract.BulkContribPreviewResponse{}, fmt.Errorf("PTR snapshot changed during preview")
+		return contract.BulkContribPreviewResponse{}, ErrPreviewSnapshotChanged
 	}
 	return out, ctx.Err()
 }

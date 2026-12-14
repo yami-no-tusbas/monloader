@@ -122,7 +122,7 @@ func TestBulkPreviewRefusesChangedPTRSnapshot(t *testing.T) {
 	}}
 	req := contract.BulkContribPreviewRequest{SHA256: strings.Repeat("a", 64), Tags: []string{"fresh"}}
 	out, err := BulkPreview(context.Background(), svc, req)
-	if err == nil || len(out.Mappings) != 0 {
+	if !errors.Is(err, ErrPreviewSnapshotChanged) || len(out.Mappings) != 0 {
 		t.Fatalf("accepted an unstable snapshot: %+v, %v", out, err)
 	}
 }

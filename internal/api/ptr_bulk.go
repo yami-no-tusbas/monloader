@@ -318,7 +318,14 @@ func (h *Handler) ptrBulkPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := contrib.BulkPreview(r.Context(), h.ptr, req)
 	if err != nil {
-		contract.WriteError(w, 409, errPTRUnavailable, "PTR mapping state could not be verified")
+		switch {
+		case errors.Is(err, contrib.ErrPreviewSnapshotChanged):
+			contract.WriteError(w, 409, "ptr_snapshot_changed", "PTR snapshot changed during preview")
+		case errors.Is(err, contrib.ErrPreviewRegistry):
+			contract.WriteError(w, 409, "registry_resolution_failed", "Could not resolve contribution history")
+		default:
+			contract.WriteError(w, 409, "ptr_index_unavailable", "Local PTR index unavailable")
+		}
 		return
 	}
 	contract.WriteJSON(w, 200, out)
