@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/monbooru/monloader/internal/contrib"
+	"github.com/monbooru/monloader/internal/mapping"
 	"github.com/monbooru/monloader/internal/outcome"
 	"github.com/monbooru/monloader/internal/ptr"
 	"github.com/monbooru/monloader/internal/queue"
@@ -85,6 +86,14 @@ func (p *Processor) processNativeContrib(ctx context.Context, job *queue.Job, se
 			continue
 		}
 
+		// Older confirmations could use an unrelated gallery alias.
+		if !nativeSpellingMatches(member) {
+			if err := store.FinishDelegatedBatchItem(ctx, member.Operation, "excluded", "Confirmed spelling is not the native conversion of the local tag", 0); err != nil {
+				return err
+			}
+			native.excluded++
+			continue
+		}
 		id := int64(pos + 1)
 		native.reqs[id] = contract.PTRBatchMappingRequest{
 			Operation: member.Operation, Scope: scope, Target: work.Target, SHA256: member.SHA256, MD5: member.Evidence.MD5,
@@ -294,4 +303,9 @@ func (up *contribUpload) finishNative(ctx context.Context, chunk contribChunk, s
 		}
 	}
 	return failed
+}
+
+func nativeSpellingMatches(m contract.PTRBatchMember) bool {
+	converted := mapping.ContribTagFor(m.LocalTag)
+	return converted.Eligible() && converted.PTR == m.Spelling
 }
