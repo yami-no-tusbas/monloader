@@ -207,6 +207,39 @@ func (h *Handler) bulkPostCoolingDown(w http.ResponseWriter, ctx context.Context
 	return true
 }
 
+// Only the original file is evidence. Never infer a digest from a filename,
+// URL, preview, or the search key. Check all declarations before filtering.
+func declaredPostMD5(site string, meta map[string]any) (string, string) {
+	var digest string
+	fields := []map[string]any{meta}
+	if file, ok := meta["file"].(map[string]any); ok {
+		if site == "e621" || meta["md5"] != nil {
+			fields = append(fields, file)
+		}
+	} else if _, exists := meta["file"]; exists && site == "e621" {
+		return "", contract.SourceDigestInvalid
+	}
+	for _, field := range fields {
+		raw, exists := field["md5"]
+		if !exists {
+			continue
+		}
+		value, ok := raw.(string)
+		if !ok || !config.IsHexHash(value, 32) {
+			return "", contract.SourceDigestInvalid
+		}
+		value = strings.ToLower(value)
+		if digest != "" && digest != value {
+			return "", contract.SourceDigestConflict
+		}
+		digest = value
+	}
+	if digest == "" {
+		return "", contract.SourceDigestMissing
+	}
+	return digest, ""
+}
+
 func verifiedBulkMetadata(req contract.VerifyBooruPostRequest, items []gdl.Item) (contract.VerifyBooruPostResponse, error) {
 	out := contract.VerifyBooruPostResponse{PostID: req.PostID}
 	seen := map[string][]contract.VerifiedBooruTag{}
@@ -217,7 +250,10 @@ func verifiedBulkMetadata(req contract.VerifyBooruPostRequest, items []gdl.Item)
 	}
 	for _, item := range items {
 		meta := item.Meta
-		md5 := strings.ToLower(kwdict.String(meta, "md5"))
+		md5, problem := declaredPostMD5(req.Site, meta)
+		if problem != "" && problem != contract.SourceDigestMissing {
+			return contract.VerifyBooruPostResponse{}, sourceMetadataProofError{status: http.StatusConflict, code: problem, message: contract.SourceMetadataNote(problem)}
+		}
 		if req.MD5 != "" && !strings.EqualFold(req.MD5, md5) {
 			continue
 		}
@@ -259,9 +295,11 @@ func verifiedBulkMetadata(req contract.VerifyBooruPostRequest, items []gdl.Item)
 				status: http.StatusNotFound, code: contract.SourcePostUnidentified, message: contract.SourceMetadataNote(contract.SourcePostUnidentified),
 			}
 		}
-		return contract.VerifyBooruPostResponse{}, sourceMetadataProofError{
-			status: http.StatusConflict, code: contract.SourceMetadataIncomplete, message: "post has no file with a declared digest and categorized tags",
+		code := contract.SourceDigestMissing
+		if len(seen) > 0 {
+			code = contract.SourceCategoriesMissing
 		}
+		return contract.VerifyBooruPostResponse{}, sourceMetadataProofError{status: http.StatusConflict, code: code, message: contract.SourceMetadataNote(code)}
 	}
 	return out, nil
 }

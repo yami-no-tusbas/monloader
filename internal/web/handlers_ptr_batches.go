@@ -49,7 +49,15 @@ func ptrBatchRemaining(t contract.PTRBatchTask) int {
 	return n
 }
 
-func ptrBatchProcessed(t contract.PTRBatchTask) int { return len(t.Items) - ptrBatchRemaining(t) }
+func ptrBatchProcessed(t contract.PTRBatchTask) int {
+	n := len(t.Items) - ptrBatchRemaining(t)
+	for _, i := range t.Items {
+		if i.State == "indeterminate" {
+			n--
+		}
+	}
+	return n
+}
 
 func ptrBatchBlocked(t contract.PTRBatchTask) int {
 	n := 0

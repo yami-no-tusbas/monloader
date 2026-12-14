@@ -128,3 +128,48 @@ func TestBulkMetadataCooldownSurvivesAPIReopen(t *testing.T) {
 	defer store.Close()
 	verify(h)
 }
+
+func TestNative08DeclaredMD5(t *testing.T) {
+	a, b := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	for _, c := range []struct {
+		site         string
+		flat, nested any
+		tags         bool
+		problem      string
+	}{
+		{"e621", nil, a, true, ""}, {"e621", a, nil, true, ""}, {"gelbooru", a, nil, true, ""},
+		{"e621", strings.ToUpper(a), a, true, ""}, {"e621", a, b, true, contract.SourceDigestConflict},
+		{"e621", nil, nil, true, contract.SourceDigestMissing}, {"e621", a, 42, true, contract.SourceDigestInvalid},
+		{"e621", "xyz", a, true, contract.SourceDigestInvalid}, {"e621", nil, a, false, contract.SourceCategoriesMissing},
+		{"gelbooru", nil, a, true, contract.SourceDigestMissing},
+	} {
+		meta := map[string]any{"category": c.site, "id": "42", "filename": a, "tags": "cloud"}
+		if c.flat != nil {
+			meta["md5"] = c.flat
+		}
+		if c.nested != nil {
+			meta["file"] = map[string]any{"md5": c.nested}
+		}
+		if c.tags {
+			meta["tags_general"] = []any{"cloud"}
+		}
+		for _, key := range []string{"", a} {
+			req := contract.VerifyBooruPostRequest{Site: c.site, MD5: key}
+			if key == "" {
+				req.PostID = "42"
+			}
+			out, err := verifiedBulkMetadata(req, []gdl.Item{{Meta: meta}})
+			problem := c.problem
+			if key != "" && problem == contract.SourceDigestMissing {
+				problem = contract.SourcePostUnidentified
+			}
+			if problem == "" {
+				if err != nil || len(out.Files) != 1 || out.Files[0].MD5 != a || out.PostID != "42" {
+					t.Fatal(c, out, err)
+				}
+			} else if p, ok := err.(sourceMetadataProofError); !ok || p.code != problem {
+				t.Fatal(c, key, err)
+			}
+		}
+	}
+}

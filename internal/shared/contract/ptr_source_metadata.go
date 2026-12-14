@@ -2,6 +2,10 @@ package contract
 
 // Stable reasons for the paired, metadata-only verification endpoint.
 const (
+	SourceDigestConflict       = "source_digest_conflict"
+	SourceDigestInvalid        = "source_digest_invalid"
+	SourceDigestMissing        = "source_digest_missing"
+	SourceCategoriesMissing    = "source_categories_missing"
 	SourcePostUnidentified     = "source_post_unidentified"
 	SourcePostConflict         = "source_post_conflict"
 	SourcePostUnavailable      = "source_post_unavailable"
@@ -19,6 +23,14 @@ const (
 // Only bounded, application-owned messages are displayed or written to logs.
 func SourceMetadataNote(code string) string {
 	switch code {
+	case SourceDigestConflict:
+		return "source declares conflicting file fingerprints"
+	case SourceDigestInvalid:
+		return "source declares an invalid file fingerprint"
+	case SourceDigestMissing:
+		return "source declares no file fingerprint"
+	case SourceCategoriesMissing:
+		return "source has no usable categorized tags"
 	case SourcePostUnidentified:
 		return "source post ID could not be resolved"
 	case SourcePostConflict:

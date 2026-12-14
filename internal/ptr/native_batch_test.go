@@ -94,4 +94,22 @@ func TestNativeBlockAuthorizationAndRestartAreAtomic(t *testing.T) {
 	if rows, err := s.AcknowledgedAddRows(time.Now().Unix(), "http://127.0.0.1:2"); err != nil || len(rows) != 0 {
 		t.Fatalf("cross repository evidence: %+v %v", rows, err)
 	}
+	// The detailed receipt ages out. The durable attempt still fences replay.
+	if _, err = s.db.Exec("UPDATE contrib_log SET outcome='applied',committed_at=1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{OutcomeApplied, BatchAccepted} {
+		if want == BatchAccepted {
+			if err = s.PruneLog(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		task, err := s.DelegatedBatch(ctx, manifest.Scope, "fixture")
+		if err != nil || task.Items[0].State != want || task.Items[1].State != BatchUnknown {
+			t.Fatal(task, err)
+		}
+		if ready, err := s.NativeScopeReady(ctx, manifest.Scope); err != nil || ready {
+			t.Fatal("replay", err)
+		}
+	}
 }
