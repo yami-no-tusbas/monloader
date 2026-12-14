@@ -487,6 +487,8 @@ func (h *Handler) endpoints() []endpoint {
 				{Status: "200", Description: "Read-only mapping verdicts", Props: []prop{
 					{Name: "mappings", Type: "array", Items: &prop{Type: "object", Props: []prop{
 						{Name: "tag", Type: "string"}, {Name: "ptr", Type: "string"}, {Name: "ideal", Type: "string"}, {Name: "state", Type: "string"},
+						{Name: "diagnostic_code", Type: "string", Description: "Stable local decision reason"},
+						{Name: "note", Type: "string", Description: "Human-readable reason"},
 					}}},
 				}},
 				{Status: "400", Description: "Malformed body", Ref: "Error"},
@@ -1164,7 +1166,8 @@ var apiSchemas = []apiSchema{
 			{Name: "ptr", Type: "string", Description: "the exact PTR spelling a send would use; empty when ineligible"},
 			{Name: "status", Type: "string", Description: "new, known, ineligible, filtered, or unsent"},
 			{Name: "note", Type: "string", Description: "why the tag is ineligible or filtered"},
-			{Name: "unknown_tag", Type: "boolean", Description: "on a new row, the PTR spelling is not a tag the index holds at all; absent otherwise"},
+			{Name: "diagnostic_code", Type: "string", Description: "Stable local decision reason"},
+			{Name: "unknown_tag", Type: "boolean", Description: "Spelling not found in the local PTR snapshot"},
 		}}},
 		{Name: "ptr_only", Type: "array", Items: &prop{Type: "object", Props: []prop{
 			{Name: "tag", Type: "string", Description: "monbooru form of a PTR-current tag the submitted list lacks"},
