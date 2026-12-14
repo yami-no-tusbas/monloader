@@ -24,6 +24,14 @@ type itemDisplay struct {
 	SentTitle    string
 }
 
+// Render the historical manual job note without implying repository application.
+func contribJobNote(note string) string {
+	if tail, ok := strings.CutPrefix(note, "committed "); ok {
+		return "acknowledged " + strings.Replace(tail, " tag adds", " mapping additions", 1)
+	}
+	return note
+}
+
 func itemView(it queue.Item, ctx map[string]any) itemDisplay {
 	kind, _ := ctx["Kind"].(queue.JobKind)
 	base, _ := ctx["MonbooruURL"].(string)
@@ -93,6 +101,21 @@ func itemView(it queue.Item, ctx map[string]any) itemDisplay {
 		d.Outcome, d.OutcomeCls = string(it.Status), "o-"+string(it.Status)
 	}
 
+	if kind == queue.KindContrib && (strings.HasPrefix(it.Error, "remote acceptance is unknown") || strings.HasPrefix(it.Error, "remote acknowledgement could not be recorded")) {
+		d.Outcome = "indeterminate · awaiting reconciliation"
+	} else if kind == queue.KindContrib && it.ErrorCode == "" {
+		switch it.Outcome {
+		case outcome.Created:
+			d.Outcome = "acknowledged"
+		case outcome.Duplicate:
+			d.Outcome = "not sent"
+		case "":
+			d.Outcome = "processing contribution"
+		case outcome.Failed:
+			d.Outcome = "check contribution results"
+			d.OutcomeTitle = it.Error
+		}
+	}
 	var note []string
 	if enrich && it.PostID != "" {
 		note = append(note, it.PostID) // the matched source, e.g. "danbooru 95%"

@@ -3,25 +3,47 @@
   <div class="settings-section-header"><h3>Confirmed contribution batches</h3></div>
   {{if .BatchError}}<p role="alert">Batch history is temporarily unavailable.</p>{{end}}
   {{$csrf := .CSRFToken}}
+  {{with .Page}}
   {{range .Batches}}
-  <article class="ptr-batch" data-ptr-batch="{{.Scope}}">
-    <h4>Batch {{.JobID}} · {{humanDate .ConfirmedAt}} · {{.Control}}</h4>
-    <progress value="{{ptrBatchProcessed .}}" max="{{len .Items}}" aria-label="Batch progress"></progress>
-    <p>{{ptrBatchRemaining .}} remaining · {{ptrBatchBlocked .}} blocked for source verification · {{len .Items}} confirmed</p>
-    {{if and (ptrBatchRemaining .) (ne .Control "cancelled")}}
+  <article class="ptr-batch" data-ptr-batch="{{.Task.Scope}}">
+    <h4>Batch {{.Task.JobID}} · {{humanDate .Task.ConfirmedAt}} · {{if eq .Task.Control "cancelled"}}Cancelled{{else if and (not .Remaining) .Unknown}}Awaiting reconciliation{{else if not .Remaining}}Finished{{else}}{{.Task.Control}}{{end}}</h4>
+    <progress value="{{.Processed}}" max="{{.Total}}" aria-label="Batch progress"></progress>
+    <p>{{.Total}} confirmed mappings · {{.Tags}} distinct tags · {{.Images}} distinct images</p>
+    <p>{{.Processed}} processed · {{.Remaining}} remaining ({{.Blocked}} blocked) · {{.Excluded}} excluded · {{.Acknowledged}} acknowledged · {{.Applied}} applied · {{.Unknown}} indeterminate</p>
+    <p>{{.Present}} already present · {{.Rejected}} rejected · {{.Cancelled}} cancelled</p>
+    {{if .Unknown}}<p role="status">Indeterminate results require reconciliation. They will not be retried automatically.</p>{{end}}
+    {{if .Remaining}}{{with .Task}}
     <form method="post" action="/ptr/batches/{{.Scope}}">
       <input type="hidden" name="_csrf" value="{{$csrf}}">
       {{if eq .Control "paused"}}<button name="action" value="resume">Resume</button>{{else}}<button name="action" value="pause">Pause</button>{{end}}
       <button name="action" value="cancel">Cancel remaining</button>
     </form>
-    {{end}}
-    <details id="ptr-batch-{{.Scope}}">
-      <summary>Mapping results</summary>
-      <table class="stats-table"><thead><tr><th>Mapping</th><th>State</th><th>Diagnostic</th></tr></thead>
-      <tbody>{{range .Items}}<tr><td>{{.Spelling}}</td><td>{{if eq .State "proof_blocked"}}Awaiting source verification{{else if eq .ProofCode "proof_checking"}}Checking source attestations{{else}}{{.State}}{{end}}</td><td>{{.Diagnostic}}{{if .EventAt}} · {{humanDate .EventAt}}{{end}}{{if and (eq .State "pending") .ReadyAt}} · {{humanDue .ReadyAt}}{{end}}</td></tr>{{end}}</tbody></table>
+    {{end}}{{end}}
+    <h5>Mapping results by canonical tag</h5>
+    {{range .Groups}}
+    <details id="{{.Pager.Key}}" data-group="{{.Pager.Key}}" {{if .Open}}open{{end}}>
+      <summary id="label-{{.Pager.Key}}"><strong>{{if .Ideal}}{{.Ideal}}{{else}}Canonical tag unavailable{{end}}</strong> · {{.Total}} mappings · {{.Images}} distinct images · {{.Acknowledged}} acknowledged · {{.Applied}} applied · {{.Excluded}} excluded · {{.Unknown}} indeterminate · {{.Blocked}} blocked</summary>
+      {{if .Open}}
+      <table class="stats-table"><thead><tr><th>Local image ID</th><th>Submitted spelling</th><th>State</th><th>Diagnostic</th></tr></thead>
+      <tbody>{{range .Rows}}<tr data-mapping><td>{{if .Image}}{{.Image}}{{else}}Unavailable{{end}}</td><td>{{.Spelling}}</td><td>{{if eq .State "proof_blocked"}}Awaiting source verification{{else if and (eq .State "pending") (eq .ProofCode "proof_checking")}}Checking source attestations{{else if eq .State "indeterminate"}}Indeterminate · awaiting reconciliation{{else}}{{.State}}{{end}}</td><td>{{.Diagnostic}}{{if .EventAt}} · {{humanDate .EventAt}}{{end}}{{if and (eq .State "pending") .ReadyAt}} · {{humanDue .ReadyAt}}{{end}}</td></tr>{{end}}</tbody></table>
+      {{template "batch_pager" .Pager}}
+      {{else}}<p>Loading mapping results…</p>{{end}}
     </details>
+    {{end}}
+    {{template "batch_pager" .Pager}}
   </article>
   {{else}}<p>No delegated batches received.</p>{{end}}
+  {{template "batch_pager" .Pager}}
+  {{end}}
 </section>
 {{end}}
 
+{{define "batch_pager"}}
+{{if or .Previous .Next}}
+<div class="pagination">
+  {{if .Previous}}<button type="button" id="prev-{{.Key}}" data-pager="{{.Key}}" data-page="{{.Previous}}">Previous</button>{{end}}
+  <span class="current">Page {{.Page}}</span>
+  {{if .Next}}<button type="button" id="next-{{.Key}}" data-pager="{{.Key}}" data-page="{{.Next}}">Next</button>{{end}}
+</div>
+{{end}}
+{{end}}

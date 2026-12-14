@@ -2,14 +2,14 @@
 {{if not .Groups}}<tr><td colspan="7" class="no-results"><div class="mascot-empty">{{with .Mascot.sleep}}<img src="{{.}}" alt="" class="mascot">{{end}}<div>Queue is empty. (－ω－) zzZ<p class="field-hint">Paste a URL above, or send one from monsender.</p></div></div></td></tr>{{end}}
 {{range .Groups}}
 <tr class="job-row">
-  <td class="st-{{.Worst.Status}}">{{.Worst.Status}}<span class="st-kaomoji" aria-hidden="true"></span><span class="job-time" title="{{stampLocal .Worst.StatusChangedAt}}">{{humanSince .Worst.StatusChangedAt}}</span>{{if .Watched}}<span class="job-lane">watched</span>{{end}}</td>
+  <td class="st-{{.Worst.Status}}">{{if and (eq .Lead.Kind "contrib") (eq .Worst.Status "succeeded")}}finished{{else}}{{.Worst.Status}}{{end}}<span class="st-kaomoji" aria-hidden="true"></span><span class="job-time" title="{{stampLocal .Worst.StatusChangedAt}}">{{humanSince .Worst.StatusChangedAt}}</span>{{if .Watched}}<span class="job-lane">watched</span>{{end}}</td>
   <td class="queue-url">{{.Lead.Subject}}{{if .Lead.URL}} <a class="queue-view" href="{{.Lead.URL}}" target="_blank" rel="noopener">source</a>{{end}}{{with clientMeta .Lead}} <span class="queue-sent" title="{{.}}">sent</span>{{end}}</td>
   <td>{{$kind := jobKindLabel .Lead}}<span class="status-badge job-kind">{{$kind}}</span>{{with .Lead.LookupClass}}<span class="job-lane">{{.}}</span>{{end}}</td>
   <td class="queue-site" title="{{.Lead.Site}}">{{.Lead.Site}}</td>
   <td class="queue-gallery" title="{{.Lead.Gallery}}">{{if .Lead.Gallery}}{{.Lead.Gallery}}{{else if eq .Lead.Kind ""}}<span class="status-dim">(default)</span>{{end}}</td>
   <td class="queue-summary">
     {{if eq .Lead.Kind "contrib"}}
-    {{if .Lead.Note}}<span class="field-hint">{{.Lead.Note}}</span>{{else if eq .Summary.Total 0}}<span class="field-hint">No mapping ready to process</span>{{else}}<span>{{.Summary.Total}} mappings checked</span>{{end}}
+    {{if .Lead.Note}}<span class="field-hint">{{contribJobNote .Lead.Note}}</span>{{else if eq .Summary.Total 0}}<span class="field-hint">No mapping ready to process</span>{{else}}<span>{{.Summary.Total}} operations</span>{{end}}
     {{with .Lead.Error}}<span class="job-reason">{{.}}</span>{{end}}
     {{else if and (eq .Summary.Total 0) .Lead.ErrorCode}}
     <span class="o-failed" title="{{.Lead.Error}}">{{errorLabel .Lead.ErrorCode}}</span>{{with .Reason}}<span class="job-reason" title="{{.}}">{{.}}</span>{{end}}
@@ -68,7 +68,7 @@
 <tr class="items-row">
   <td colspan="7">
     <details data-job="{{.Root}}" open{{if not $active}} id="job-{{.Root}}-{{.Count}}" hx-preserve="true" hx-get="/internal/queue-rows/{{.Root}}/items" hx-trigger="load once" hx-target="find .job-items" hx-swap="innerHTML"{{end}}>
-      <summary>{{.Count}} item{{if ne .Count 1}}s{{end}}{{$ph := .Phase}}{{if ne $ph "finished"}} <span class="job-phase job-phase-{{$ph}}">{{if eq $ph "downloading"}}downloading...{{else}}sending...{{end}}</span>{{end}}</summary>
+      <summary>{{.Count}} {{if eq .Lead.Kind "contrib"}}operation{{else}}item{{end}}{{if ne .Count 1}}s{{end}}{{$ph := .Phase}}{{if ne $ph "finished"}} <span class="job-phase job-phase-{{$ph}}">{{if eq .Lead.Kind "contrib"}}processing contributions...{{else if eq $ph "downloading"}}downloading...{{else}}sending...{{end}}</span>{{end}}</summary>
       <div class="job-items">{{if $active}}{{template "queue_items_capped" (dict "Items" .Items "More" .More "MonbooruURL" $.MonbooruURL "Site" .Lead.Site "ImageID" .Lead.ImageID "Kind" .Lead.Kind "JobURL" .Lead.URL "PageURL" .Lead.PageURL)}}{{end}}</div>
     </details>
   </td>

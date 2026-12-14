@@ -134,6 +134,21 @@ func (s *ContribStore) FinishDelegatedBatchItem(ctx context.Context, operation, 
 }
 
 func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (contract.PTRBatchTask, error) {
+	return s.readBatch(ctx, scope, peer, nil)
+}
+
+// VisitBatch projects the same effective states as the paired API, adding only
+// the immutable display identity. It does not materialize a second item list.
+func (s *ContribStore) VisitBatch(ctx context.Context, scope string, visit func(contract.PTRBatchTaskItem, string, int64)) (contract.PTRBatchTask, error) {
+	return s.readBatch(ctx, scope, "", visit)
+}
+
+func (s *ContribStore) BatchScopes(ctx context.Context, offset, limit int) ([]string, error) {
+	return queryAll(ctx, s.db, func(v *string) []any { return []any{v} },
+		"SELECT scope FROM ptr_delegated_batches ORDER BY confirmed_at DESC,scope LIMIT ? OFFSET ?", limit, offset)
+}
+
+func (s *ContribStore) readBatch(ctx context.Context, scope, peer string, visit func(contract.PTRBatchTaskItem, string, int64)) (contract.PTRBatchTask, error) {
 	task := contract.PTRBatchTask{Scope: scope, Items: []contract.PTRBatchTaskItem{}}
 	err := s.db.QueryRowContext(ctx, `SELECT job_id,confirmed_at,control
 		FROM ptr_delegated_batches WHERE scope=? AND (?='' OR peer=?)`, scope, peer, peer).
@@ -141,10 +156,14 @@ func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (
 	if err != nil {
 		return task, err
 	}
+	identity := ""
+	if visit != nil {
+		identity = ",coalesce(json_extract(i.member,'$.ideal'),''),coalesce(json_extract(i.member,'$.image_id'),0)"
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT i.operation,i.spelling,
 		CASE WHEN c.outcome='applied' THEN 'applied' WHEN a.id IS NOT NULL THEN a.state
 		WHEN j.control='cancelled' AND i.state IN ('pending','proof_blocked') THEN 'cancelled' ELSE i.state END,
-		CASE WHEN a.id IS NOT NULL THEN COALESCE(a.diagnostic,'') ELSE COALESCE(NULLIF(i.diagnostic,''),CASE WHEN n.scope IS NULL AND a.id IS NULL AND i.state='pending' THEN 'Waiting for new proof after migration' ELSE '' END) END,i.ready_at,coalesce(v.code,''),coalesce(v.event_at,0)
+		CASE WHEN a.id IS NOT NULL THEN COALESCE(a.diagnostic,'') ELSE COALESCE(NULLIF(i.diagnostic,''),CASE WHEN n.scope IS NULL AND a.id IS NULL AND i.state='pending' THEN 'Waiting for new proof after migration' ELSE '' END) END,i.ready_at,coalesce(v.code,''),coalesce(v.event_at,0)`+identity+`
 		FROM ptr_delegated_items i JOIN ptr_delegated_batches j USING(scope)
 		LEFT JOIN contrib_batch_attempts a ON a.id=i.operation
 		LEFT JOIN ptr_native_batches n ON n.scope=i.scope
@@ -158,7 +177,13 @@ func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (
 	defer rows.Close()
 	for rows.Next() {
 		var item contract.PTRBatchTaskItem
-		if err := rows.Scan(&item.Operation, &item.Spelling, &item.State, &item.Diagnostic, &item.ReadyAt, &item.ProofCode, &item.EventAt); err != nil {
+		var ideal string
+		var image int64
+		fields := []any{&item.Operation, &item.Spelling, &item.State, &item.Diagnostic, &item.ReadyAt, &item.ProofCode, &item.EventAt}
+		if visit != nil {
+			fields = append(fields, &ideal, &image)
+		}
+		if err := rows.Scan(fields...); err != nil {
 			return task, err
 		}
 		if _, active := s.sendingNative.Load(item.Operation); active && item.State == BatchUnknown {
@@ -167,7 +192,11 @@ func (s *ContribStore) DelegatedBatch(ctx context.Context, scope, peer string) (
 		if when, checking := s.checkingNative.Load(item.Operation); checking && item.State == "pending" && task.Control == "active" {
 			item.ProofCode, item.EventAt = contract.PTRProofChecking, when.(int64)
 		}
-		task.Items = append(task.Items, item)
+		if visit != nil {
+			visit(item, ideal, image)
+		} else {
+			task.Items = append(task.Items, item)
+		}
 	}
 	return task, rows.Err()
 }
