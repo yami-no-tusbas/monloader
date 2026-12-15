@@ -345,3 +345,9 @@ func (e *Engine) BindContributionTransport(destination string) func(context.Cont
 		return e.client.postUpdateAs(ctx, identity, u)
 	}
 }
+
+// IndexedSpelling is for display only. A stored name can lack a resolvable
+// sibling target. It must not be reported as an absent spelling.
+func (e *Engine) IndexedSpelling(name string) (bool, error) {
+	return onIndex(e, func(s *Store) (bool, error) { _, found, err := s.tagIDByName(name); return found, err })
+}

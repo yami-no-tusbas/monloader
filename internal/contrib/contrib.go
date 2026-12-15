@@ -51,6 +51,7 @@ func Preview(svc Service, hashHex string, tags, implied []string) (contract.Cont
 		ToAdd:       p.adds(tags),
 		PTROnly:     []contract.ContribPTROnly{},
 	}
+	describeSnapshot(svc, &resp)
 	if err := p.resolveSubmitted(implied); err != nil {
 		return resp, err
 	}
@@ -868,4 +869,33 @@ func CreateAccount(ctx context.Context, svc Service, save func(key string) error
 		return &AccountFailure{AccountNotSaved, "account created but saving the key failed: " + err.Error() + " - reveal and back it up from the ptr page before restarting"}
 	}
 	return nil
+}
+
+// Only the diagnostic on new rows changes. Keep the existing status,
+// UnknownTag bit, raw spelling and submitted set intact.
+func describeSnapshot(svc Service, resp *contract.ContribPreviewResponse) {
+	status := svc.Status()
+	incomplete := resp.Provisional || !svc.CaughtUp()
+	overdue := status.NextUpdateDue > 0 && status.NextUpdateDue < time.Now().Unix()
+	for i := range resp.ToAdd {
+		row := &resp.ToAdd[i]
+		if row.Status != contract.PreviewNew || row.DiagnosticCode != "ptr_spelling_not_indexed" {
+			continue
+		}
+		switch {
+		case incomplete:
+			row.DiagnosticCode = "ptr_snapshot_incomplete"
+		case overdue || status.State == ptr.StateError || status.State == ptr.StatePaused:
+			row.DiagnosticCode = "ptr_snapshot_possibly_stale"
+		default:
+			if index, ok := svc.(interface{ IndexedSpelling(string) (bool, error) }); ok {
+				exists, err := index.IndexedSpelling(row.PTR)
+				if err != nil {
+					row.DiagnosticCode = "ptr_lookup_unavailable"
+				} else if exists {
+					row.DiagnosticCode = "ptr_ideal_missing"
+				}
+			}
+		}
+	}
 }
