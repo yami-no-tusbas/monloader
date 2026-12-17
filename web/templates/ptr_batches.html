@@ -2,6 +2,7 @@
 <section class="settings-section">
   <div class="settings-section-header"><h3>Confirmed contribution batches</h3></div>
   {{if .BatchError}}<p role="alert">Batch history is temporarily unavailable.</p>{{end}}
+  <p>Latest local observations. A receipt does not prove application. Historical presence does not establish current presence.</p>
   {{$csrf := .CSRFToken}}
   {{with .Page}}
   {{range .Batches}}
@@ -9,7 +10,7 @@
     <h4>Batch {{.Task.JobID}} · {{humanDate .Task.ConfirmedAt}} · {{if eq .Task.Control "cancelled"}}Cancelled{{else if and (not .Remaining) .Unknown}}Awaiting reconciliation{{else if not .Remaining}}Finished{{else}}{{.Task.Control}}{{end}}</h4>
     <progress value="{{.Processed}}" max="{{.Total}}" aria-label="Batch progress"></progress>
     <p>{{.Total}} confirmed mappings · {{.Tags}} distinct tags · {{.Images}} distinct images</p>
-    <p>{{.Processed}} processed · {{.Remaining}} remaining ({{.Blocked}} blocked) · {{.Excluded}} excluded · {{.Acknowledged}} acknowledged · {{.Applied}} applied · {{.Unknown}} indeterminate</p>
+    <p>{{.Processed}} processed · {{.Remaining}} remaining ({{.Blocked}} blocked) · {{.Excluded}} excluded · {{.Acknowledged}} acknowledged · {{.Applied}} applied (historically observed){{if .NotTaken}} · {{.NotTaken}} Not taken{{end}}{{if .Rescinded}} · {{.Rescinded}} Rescinded{{end}}{{if .Unavailable}} · {{.Unavailable}} Application history unavailable{{end}} · {{.Unknown}} indeterminate</p>
     <p>{{.Present}} already present · {{.Rejected}} rejected · {{.Cancelled}} cancelled</p>
     {{if .Unknown}}<p role="status">Indeterminate results require reconciliation. They will not be retried automatically.</p>{{end}}
     {{if .Remaining}}{{with .Task}}
@@ -22,10 +23,10 @@
     <h5>Mapping results by canonical tag</h5>
     {{range .Groups}}
     <details id="{{.Pager.Key}}" data-group="{{.Pager.Key}}" {{if .Open}}open{{end}}>
-      <summary id="label-{{.Pager.Key}}"><strong>{{if .Ideal}}{{.Ideal}}{{else}}Canonical tag unavailable{{end}}</strong> · {{.Total}} mappings · {{.Images}} distinct images · {{.Acknowledged}} acknowledged · {{.Applied}} applied · {{.Excluded}} excluded · {{.Unknown}} indeterminate · {{.Blocked}} blocked</summary>
+      <summary id="label-{{.Pager.Key}}"><strong>{{if .Ideal}}{{.Ideal}}{{else}}Canonical tag unavailable{{end}}</strong> · {{.Total}} mappings · {{.Images}} distinct images · {{.Acknowledged}} acknowledged · {{.Applied}} applied (historically observed){{if .NotTaken}} · {{.NotTaken}} Not taken{{end}}{{if .Rescinded}} · {{.Rescinded}} Rescinded{{end}}{{if .Unavailable}} · {{.Unavailable}} Application history unavailable{{end}} · {{.Excluded}} excluded · {{.Unknown}} indeterminate · {{.Blocked}} blocked</summary>
       {{if .Open}}
       <table class="stats-table"><thead><tr><th>Local image ID</th><th>Submitted spelling</th><th>State</th><th>Diagnostic</th></tr></thead>
-      <tbody>{{range .Rows}}<tr data-mapping><td>{{if .Image}}{{.Image}}{{else}}Unavailable{{end}}</td><td>{{.Spelling}}</td><td>{{if eq .State "proof_blocked"}}Awaiting source verification{{else if and (eq .State "pending") (eq .ProofCode "proof_checking")}}Checking source attestations{{else if eq .State "indeterminate"}}Indeterminate · awaiting reconciliation{{else}}{{.State}}{{end}}</td><td>{{.Diagnostic}}{{if .EventAt}} · {{humanDate .EventAt}}{{end}}{{if and (eq .State "pending") .ReadyAt}} · {{humanDue .ReadyAt}}{{end}}</td></tr>{{end}}</tbody></table>
+      <tbody>{{range .Rows}}<tr data-mapping><td>{{if .Image}}{{.Image}}{{else}}Unavailable{{end}}</td><td>{{.Spelling}}</td><td>{{if eq .State "proof_blocked"}}Awaiting source verification{{else if and (eq .State "pending") (eq .ProofCode "proof_checking")}}Checking source attestations{{else}}{{.HistoryLabel}}{{end}}</td><td>{{with .HistoryText}}<div>{{.}}</div>{{end}}{{.Diagnostic}}{{if .EventAt}} · {{humanDate .EventAt}}{{end}}{{if and (eq .State "pending") .ReadyAt}} · {{humanDue .ReadyAt}}{{end}}</td></tr>{{end}}</tbody></table>
       {{template "batch_pager" .Pager}}
       {{else}}<p>Loading mapping results…</p>{{end}}
     </details>

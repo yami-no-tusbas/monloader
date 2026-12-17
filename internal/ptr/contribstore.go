@@ -384,7 +384,7 @@ func completeContribution(tx *sql.Tx, it ContribItem, mappingOutcome, destinatio
 	}
 	if it.Kind == ContribMappingPetition {
 		if _, err := tx.Exec(
-			`UPDATE contrib_log SET outcome = ?, outcome_at = ? WHERE kind = ? AND tag = ? AND hash = ? AND outcome IN (?,?) AND NOT EXISTS(SELECT 1 FROM contrib_log_destinations d WHERE d.log_id=contrib_log.id AND d.destination<>?)`,
+			`UPDATE contrib_log SET outcome = ?, outcome_at = ? WHERE kind = ? AND tag = ? AND hash = ? AND outcome IN (?,?) AND NOT EXISTS(SELECT 1 FROM ptr_delegated_receipts r JOIN contrib_log_destinations d USING(log_id) WHERE r.log_id=contrib_log.id AND d.destination<>?)`,
 			OutcomeRescinded, time.Now().Unix(), ContribMappingAdd, it.Tag, it.Hash, OutcomeApplied, OutcomeAcknowledged, destination,
 		); err != nil {
 			return 0, err

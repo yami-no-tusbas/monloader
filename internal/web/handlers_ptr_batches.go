@@ -65,6 +65,7 @@ type batchCounts struct {
 	Total, Processed, Remaining, Blocked, Images int
 	Acknowledged, Applied, Unknown, Present      int
 	Excluded, Rejected, Cancelled                int
+	NotTaken, Rescinded, Unavailable             int
 }
 
 func (c *batchCounts) add(state string) {
@@ -81,6 +82,12 @@ func (c *batchCounts) add(state string) {
 		c.Acknowledged++
 	case ptr.OutcomeApplied:
 		c.Applied++
+	case "not_taken":
+		c.NotTaken++
+	case "rescinded":
+		c.Rescinded++
+	case "history_unavailable":
+		c.Unavailable++
 	case "excluded":
 		c.Excluded++
 	case "present":
