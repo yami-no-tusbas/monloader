@@ -17,6 +17,7 @@ import (
 	"github.com/monbooru/monloader/internal/ptr"
 	"github.com/monbooru/monloader/internal/queue"
 	"github.com/monbooru/monloader/internal/shared/contract"
+	"github.com/monbooru/monloader/internal/shared/logx"
 )
 
 type nativeContrib struct {
@@ -294,15 +295,15 @@ func (up *contribUpload) prepareNativeEmission(ctx context.Context, chunk contri
 }
 
 func (up *contribUpload) finishNative(ctx context.Context, chunk contribChunk, state, note string) (failed int) {
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	for _, it := range chunk.items {
-		r := up.native.reqs[it.ID]
-		if err := up.store.ResolveBatchMapping(save, r.Operation, state, note); err != nil {
-			failed++
-		}
+	ids := make([]string, len(chunk.items))
+	for i, it := range chunk.items {
+		ids[i] = up.native.reqs[it.ID].Operation
 	}
-	return failed
+	if err := up.store.ResolveNativeBlock(ctx, ids, state, note); err != nil {
+		logx.Warnf("contrib: local persistence failed for %d native results (%s), no repost: %v", len(ids), state, err)
+		return len(ids)
+	}
+	return 0
 }
 
 func nativeSpellingMatches(m contract.PTRBatchMember) bool {

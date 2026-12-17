@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/monbooru/monloader/internal/shared/contract"
+	"github.com/monbooru/monloader/internal/shared/logx"
 )
 
 const batchAttemptSchema = `
@@ -189,6 +192,90 @@ func (s *ContribStore) ResolveBatchMapping(ctx context.Context, attemptID, state
 		return err
 	}
 	defer tx.Rollback()
+	if err = resolveMapping(ctx, tx, attemptID, state, diagnostic, time.Now().Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ResolveNativeBlock persists one definitive reply. The retry boundary contains
+// only local SQL. Unknown replies must never enter this path.
+func (s *ContribStore) ResolveNativeBlock(parent context.Context, ids []string, state, note string) error {
+	at := time.Now().Unix()
+	if len(ids) == 0 || (state != BatchAccepted && state != BatchRejected) {
+		return ErrBatchAuthorization
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	// Three SQLite busy waits (10s each) plus room for the bounded fragment.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 35*time.Second)
+	defer cancel()
+	for attempt := 1; ; attempt++ {
+		err = s.commitNativeReply(ctx, ids, string(raw), state, note, at)
+		if err == nil {
+			return nil
+		}
+		if !retryablePersistence(err) || attempt >= 3 {
+			return fmt.Errorf("saving native reply (attempt %d): %w", attempt, err)
+		}
+		logx.Warnf("contrib: transient local SQLite contention saving %d results, retry %d", len(ids), attempt)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * 100 * time.Millisecond):
+		}
+	}
+}
+
+func retryablePersistence(err error) bool {
+	var driverErr interface{ Code() int }
+	if !errors.As(err, &driverErr) {
+		return false
+	}
+	switch driverErr.Code() & 255 {
+	case 5, 6:
+		return true // SQLITE_BUSY, SQLITE_LOCKED and extended codes
+	}
+	return false
+}
+
+func (s *ContribStore) commitNativeReply(ctx context.Context, ids []string, raw, state, note string, at int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Start as a writer without changing any row. A deferred read-to-write
+	// upgrade can return SQLITE_BUSY immediately even with a busy timeout.
+	if _, err = tx.ExecContext(ctx, "UPDATE contrib_batch_attempts SET state=state WHERE 0"); err != nil {
+		return err
+	}
+	var exact bool
+	err = tx.QueryRowContext(ctx, `SELECT count(*)=? AND count(DISTINCT m.operation)=? AND count(DISTINCT m.block_id)=1
+ AND count(*)=(SELECT count(*) FROM ptr_native_block_members WHERE block_id=(SELECT block_id FROM ptr_native_block_members WHERE operation=?))
+ FROM json_each(?) r JOIN ptr_native_block_members m ON m.operation=r.value
+ JOIN ptr_native_blocks b ON b.id=m.block_id
+ JOIN contrib_batch_attempts a ON a.id=m.operation AND a.scope=b.scope AND a.account=b.account AND a.destination=b.destination
+ JOIN ptr_delegated_items i ON i.operation=m.operation AND i.scope=b.scope
+ WHERE a.state=?`, len(ids), len(ids), ids[0], raw, BatchUnknown).Scan(&exact)
+	if err != nil {
+		return err
+	}
+	if !exact {
+		return ErrBatchAuthorization
+	}
+	for _, id := range ids {
+		if err = resolveMapping(ctx, tx, id, state, note, at); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func resolveMapping(ctx context.Context, tx *sql.Tx, attemptID, state, diagnostic string, at int64) error {
+	var err error
 	var item ContribItem
 	var destination string
 	err = tx.QueryRowContext(ctx, `SELECT i.id,i.kind,i.tag,i.hash,i.reason,b.destination FROM contrib_batch_attempts b
@@ -200,7 +287,7 @@ func (s *ContribStore) ResolveBatchMapping(ctx context.Context, attemptID, state
 	}
 	switch state {
 	case BatchAccepted:
-		logID, err := completeContribution(tx, item, OutcomeAcknowledged, destination)
+		logID, err := completeContributionAt(tx, item, OutcomeAcknowledged, destination, at)
 		if err != nil {
 			return err
 		}
@@ -218,9 +305,13 @@ func (s *ContribStore) ResolveBatchMapping(ctx context.Context, attemptID, state
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE contrib_batch_attempts SET state=?, diagnostic=?, item_id=NULL
-		WHERE id=?`, state, diagnostic, attemptID); err != nil {
+	updated, err := tx.ExecContext(ctx, `UPDATE contrib_batch_attempts SET state=?, diagnostic=?, item_id=NULL
+		WHERE id=? AND state=?`, state, diagnostic, attemptID, BatchUnknown)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if n, err := updated.RowsAffected(); err != nil || n != 1 {
+		return ErrBatchAuthorization
+	}
+	return nil
 }

@@ -369,15 +369,18 @@ func rememberContributionDestination(tx *sql.Tx, id int64, destination string) e
 }
 
 func completeContribution(tx *sql.Tx, it ContribItem, mappingOutcome, destination string) (int64, error) {
+	return completeContributionAt(tx, it, mappingOutcome, destination, time.Now().Unix())
+}
+func completeContributionAt(tx *sql.Tx, it ContribItem, mappingOutcome, destination string, at int64) (int64, error) {
 	outcome, outcomeAt := "", sql.Null[int64]{}
 	if it.Kind == ContribMappingAdd {
 		outcome = mappingOutcome
-		outcomeAt = sql.Null[int64]{V: time.Now().Unix(), Valid: true}
+		outcomeAt = sql.Null[int64]{V: at, Valid: true}
 	}
 	res, err := tx.Exec(
 		`INSERT INTO contrib_log (kind, tag, tag2, hash, reason, committed_at, outcome, outcome_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		it.Kind, it.Tag, it.Tag2, it.Hash, it.Reason, time.Now().Unix(), outcome, outcomeAt,
+		it.Kind, it.Tag, it.Tag2, it.Hash, it.Reason, at, outcome, outcomeAt,
 	)
 	if err != nil {
 		return 0, err
