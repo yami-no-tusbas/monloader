@@ -296,11 +296,11 @@ func (e *Engine) trackContribOutcomes() {
 			logx.Warnf("ptr: stamping outcome on ledger row %d: %v", row.ID, err)
 		}
 	}
-	settleCoveredAdds(store, contrib, covered)
+	settleCoveredAdds(store, contrib, covered, e.Address())
 	if rows, err := contrib.AcknowledgedAddRows(covered, e.Address()); err == nil {
 		for _, row := range rows {
 			if present, err := store.HashHasRaw(hex.EncodeToString(row.Hash), row.Tag); err == nil && present {
-				if err := contrib.SetOutcome(row.ID, OutcomeApplied); err != nil {
+				if err := contrib.observeMapping(row.ID, OutcomeApplied, covered, e.Address()); err != nil {
 					logx.Warnf("recording PTR mapping presence %d: %v", row.ID, err)
 				}
 			}
@@ -310,7 +310,7 @@ func (e *Engine) trackContribOutcomes() {
 	}
 }
 
-func settleCoveredAdds(store *Store, contrib *ContribStore, covered int64) {
+func settleCoveredAdds(store *Store, contrib *ContribStore, covered int64, repo string) {
 	rows, err := contrib.CoveredAddRows(covered)
 	if err != nil {
 		logx.Warnf("ptr: reading covered mapping adds: %v", err)
@@ -328,7 +328,7 @@ func settleCoveredAdds(store *Store, contrib *ContribStore, covered int64) {
 		if outcome == row.Outcome {
 			continue
 		}
-		if err := contrib.SetOutcome(row.ID, outcome); err != nil {
+		if err := contrib.observeMapping(row.ID, outcome, covered, repo); err != nil {
 			logx.Warnf("ptr: stamping outcome on ledger row %d: %v", row.ID, err)
 		}
 	}

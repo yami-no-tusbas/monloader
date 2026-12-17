@@ -98,14 +98,14 @@ func TestNativeBlockAuthorizationAndRestartAreAtomic(t *testing.T) {
 	if _, err = s.db.Exec("UPDATE contrib_log SET outcome='applied',committed_at=1"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{OutcomeApplied, BatchAccepted} {
-		if want == BatchAccepted {
+	for _, purged := range []bool{false, true} {
+		if purged {
 			if err = s.PruneLog(); err != nil {
 				t.Fatal(err)
 			}
 		}
 		task, err := s.DelegatedBatch(ctx, manifest.Scope, "fixture")
-		if err != nil || task.Items[0].State != want || task.Items[1].State != BatchUnknown {
+		if err != nil || task.Items[0].State != OutcomeApplied || task.Items[0].DetailPurged != purged || task.Items[1].State != BatchUnknown {
 			t.Fatal(task, err)
 		}
 		if ready, err := s.NativeScopeReady(ctx, manifest.Scope); err != nil || ready {

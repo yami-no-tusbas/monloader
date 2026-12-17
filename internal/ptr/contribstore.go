@@ -111,14 +111,22 @@ type ContribLogRow struct {
 func OpenContribStore(dataPath string) (*ContribStore, error) {
 	// Keep the committed intent durable before a network side effect.
 	durableDSN := strings.Replace(dsn(filepath.Join(dataPath, contribFile), 1024), "synchronous(normal)", "synchronous(full)", 1)
-	db, err := sql.Open("sqlite", durableDSN)
+	db, err := sql.Open("sqlite", durableDSN+"&_pragma=foreign_keys(on)")
 	if err != nil {
 		return nil, fmt.Errorf("opening contrib store: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	if err := backupHistory(db, dataPath); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("backing up contribution history: %w", err)
+	}
 	if err := initializeContribStore(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("creating contrib schema: %w", err)
+	}
+	if err := migrateHistory(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrating contribution history: %w", err)
 	}
 	s := &ContribStore{db: db}
 	if err := s.PruneLog(); err != nil {
@@ -138,7 +146,7 @@ func initializeContribStore(db *sql.DB) error {
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='contrib_emission')`).Scan(&tracked); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(contribSchema + bulkReservationSchema + batchAttemptSchema + delegatedBatchSchema + nativeBatchSchema); err != nil {
+	if _, err := tx.Exec(contribSchema + bulkReservationSchema + batchAttemptSchema + delegatedBatchSchema + nativeBatchSchema + historySchema); err != nil {
 		return err
 	}
 	if err := migrateBlockedNativeChecks(tx); err != nil {
@@ -329,7 +337,7 @@ func (s *ContribStore) Complete(it ContribItem) (logID int64, err error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	logID, err = completeContribution(tx, it, OutcomeApplied)
+	logID, err = completeContribution(tx, it, OutcomeApplied, "")
 	if err != nil {
 		return 0, err
 	}
@@ -342,7 +350,7 @@ func (s *ContribStore) CompleteAcknowledged(it ContribItem, destination string) 
 		return 0, err
 	}
 	defer tx.Rollback()
-	id, err := completeContribution(tx, it, OutcomeAcknowledged)
+	id, err := completeContribution(tx, it, OutcomeAcknowledged, destination)
 	if err != nil {
 		return 0, err
 	}
@@ -360,7 +368,7 @@ func rememberContributionDestination(tx *sql.Tx, id int64, destination string) e
 	return err
 }
 
-func completeContribution(tx *sql.Tx, it ContribItem, mappingOutcome string) (int64, error) {
+func completeContribution(tx *sql.Tx, it ContribItem, mappingOutcome, destination string) (int64, error) {
 	outcome, outcomeAt := "", sql.Null[int64]{}
 	if it.Kind == ContribMappingAdd {
 		outcome = mappingOutcome
@@ -376,8 +384,8 @@ func completeContribution(tx *sql.Tx, it ContribItem, mappingOutcome string) (in
 	}
 	if it.Kind == ContribMappingPetition {
 		if _, err := tx.Exec(
-			`UPDATE contrib_log SET outcome = ?, outcome_at = ? WHERE kind = ? AND tag = ? AND hash = ? AND outcome IN (?,?)`,
-			OutcomeRescinded, time.Now().Unix(), ContribMappingAdd, it.Tag, it.Hash, OutcomeApplied, OutcomeAcknowledged,
+			`UPDATE contrib_log SET outcome = ?, outcome_at = ? WHERE kind = ? AND tag = ? AND hash = ? AND outcome IN (?,?) AND NOT EXISTS(SELECT 1 FROM contrib_log_destinations d WHERE d.log_id=contrib_log.id AND d.destination<>?)`,
+			OutcomeRescinded, time.Now().Unix(), ContribMappingAdd, it.Tag, it.Hash, OutcomeApplied, OutcomeAcknowledged, destination,
 		); err != nil {
 			return 0, err
 		}
@@ -399,9 +407,10 @@ func completeContribution(tx *sql.Tx, it ContribItem, mappingOutcome string) (in
 // Unsettled rows never age out: they guard against re-sending what the
 // repository has not answered yet.
 func (s *ContribStore) PruneLog() error {
-	_, err := s.db.Exec(
-		`DELETE FROM contrib_log WHERE outcome != '' AND committed_at < ?`,
-		time.Now().AddDate(0, 0, -contribLogKeepDays).Unix())
+	return s.pruneAt(time.Now())
+}
+func (s *ContribStore) pruneAt(now time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM contrib_log WHERE outcome != '' AND committed_at < ?`, now.AddDate(0, 0, -contribLogKeepDays).Unix())
 	return err
 }
 

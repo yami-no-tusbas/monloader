@@ -149,7 +149,7 @@ func (s *ContribStore) BatchScopes(ctx context.Context, offset, limit int) ([]st
 }
 
 func (s *ContribStore) readBatch(ctx context.Context, scope, peer string, visit func(contract.PTRBatchTaskItem, string, int64)) (contract.PTRBatchTask, error) {
-	task := contract.PTRBatchTask{Scope: scope, Items: []contract.PTRBatchTaskItem{}}
+	task := contract.PTRBatchTask{Scope: scope, ProjectedAt: time.Now().Unix(), Items: []contract.PTRBatchTaskItem{}}
 	err := s.db.QueryRowContext(ctx, `SELECT job_id,confirmed_at,control
 		FROM ptr_delegated_batches WHERE scope=? AND (?='' OR peer=?)`, scope, peer, peer).
 		Scan(&task.JobID, &task.ConfirmedAt, &task.Control)
@@ -161,14 +161,18 @@ func (s *ContribStore) readBatch(ctx context.Context, scope, peer string, visit 
 		identity = ",coalesce(json_extract(i.member,'$.ideal'),''),coalesce(json_extract(i.member,'$.image_id'),0)"
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT i.operation,i.spelling,
-		CASE WHEN c.outcome='applied' THEN 'applied' WHEN a.id IS NOT NULL THEN a.state
+		CASE WHEN a.state='acknowledged' THEN CASE
+ WHEN h.operation IS NULL OR (h.flags & 12)<>0 THEN 'history_unavailable'
+ ELSE coalesce(h.last_outcome,'acknowledged') END
+ WHEN a.id IS NOT NULL THEN a.state
 		WHEN j.control='cancelled' AND i.state IN ('pending','proof_blocked') THEN 'cancelled' ELSE i.state END,
-		CASE WHEN a.id IS NOT NULL THEN COALESCE(a.diagnostic,'') ELSE COALESCE(NULLIF(i.diagnostic,''),CASE WHEN n.scope IS NULL AND a.id IS NULL AND i.state='pending' THEN 'Waiting for new proof after migration' ELSE '' END) END,i.ready_at,coalesce(v.code,''),coalesce(v.event_at,0)`+identity+`
+		CASE WHEN a.id IS NOT NULL THEN COALESCE(a.diagnostic,'') ELSE COALESCE(NULLIF(i.diagnostic,''),CASE WHEN n.scope IS NULL AND a.id IS NULL AND i.state='pending' THEN 'Waiting for new proof after migration' ELSE '' END) END,i.ready_at,coalesce(v.code,''),coalesce(v.event_at,0),
+ coalesce(h.receipt_at,0),coalesce(h.outcome_at,0),coalesce(h.observed_present_at,0),coalesce(h.covered_through,0),
+ coalesce(h.flags&1,0),coalesce((h.flags&2)!=0,0),coalesce((h.flags&8)!=0,0)`+identity+`
 		FROM ptr_delegated_items i JOIN ptr_delegated_batches j USING(scope)
 		LEFT JOIN contrib_batch_attempts a ON a.id=i.operation
 		LEFT JOIN ptr_native_batches n ON n.scope=i.scope
-		LEFT JOIN ptr_delegated_receipts receipt ON receipt.operation=i.operation
-		LEFT JOIN contrib_log c ON c.id=receipt.log_id
+		LEFT JOIN ptr_observation_summary h ON h.operation=i.operation AND a.scope=i.scope AND a.state='acknowledged'
 		LEFT JOIN ptr_native_checks v ON v.operation=i.operation
 		WHERE i.scope=? ORDER BY i.position`, scope)
 	if err != nil {
@@ -179,7 +183,7 @@ func (s *ContribStore) readBatch(ctx context.Context, scope, peer string, visit 
 		var item contract.PTRBatchTaskItem
 		var ideal string
 		var image int64
-		fields := []any{&item.Operation, &item.Spelling, &item.State, &item.Diagnostic, &item.ReadyAt, &item.ProofCode, &item.EventAt}
+		fields := []any{&item.Operation, &item.Spelling, &item.State, &item.Diagnostic, &item.ReadyAt, &item.ProofCode, &item.EventAt, &item.ReceiptAt, &item.OutcomeAt, &item.ObservedAt, &item.CoveredThrough, &item.DetailPurged, &item.Incomplete, &item.Conflict}
 		if visit != nil {
 			fields = append(fields, &ideal, &image)
 		}

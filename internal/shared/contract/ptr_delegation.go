@@ -34,6 +34,14 @@ type PTRBatchRevalidation struct {
 }
 
 type PTRBatchTaskItem struct {
+	ReceiptAt      int64 `json:"receipt_at,omitempty"`
+	OutcomeAt      int64 `json:"outcome_at,omitempty"`
+	ObservedAt     int64 `json:"observed_present_at,omitempty"`
+	CoveredThrough int64 `json:"covered_through,omitempty"`
+	DetailPurged   bool  `json:"detail_purged,omitempty"`
+	Incomplete     bool  `json:"history_incomplete,omitempty"`
+	Conflict       bool  `json:"history_conflict,omitempty"`
+
 	Operation  string `json:"operation"`
 	Spelling   string `json:"spelling"`
 	State      string `json:"state"`
@@ -44,6 +52,8 @@ type PTRBatchTaskItem struct {
 }
 
 type PTRBatchTask struct {
+	ProjectedAt int64 `json:"projected_at,omitempty"`
+
 	Scope       string             `json:"scope"`
 	JobID       int64              `json:"job_id"`
 	ConfirmedAt int64              `json:"confirmed_at"`

@@ -200,7 +200,7 @@ func (s *ContribStore) ResolveBatchMapping(ctx context.Context, attemptID, state
 	}
 	switch state {
 	case BatchAccepted:
-		logID, err := completeContribution(tx, item, OutcomeAcknowledged)
+		logID, err := completeContribution(tx, item, OutcomeAcknowledged, destination)
 		if err != nil {
 			return err
 		}
